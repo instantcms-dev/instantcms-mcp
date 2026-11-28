@@ -67,6 +67,7 @@
   "files": [
     "dist",
     "!dist/__tests__",
+    "!dist/tools/parser",
     "README.md",
     "LICENSE"
   ],
