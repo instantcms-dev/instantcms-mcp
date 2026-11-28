@@ -103,27 +103,32 @@ async function spawnServer(bin, env, label) {
   });
   child.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
 
-  const initResponse = await exchange(child, {
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'initialize',
-    params: {
-      protocolVersion: '2025-06-18',
-      capabilities: {},
-      clientInfo: { name: 'e2e-package', version: '0.0.0' },
+  const initResponse = await exchange(
+    child,
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'e2e-package', version: '0.0.0' },
+      },
     },
-  }, 1);
+    1
+  );
 
   if (initResponse.error) fail('initialize', JSON.stringify(initResponse.error));
   const serverInfo = initResponse.result?.serverInfo ?? {};
   if (serverInfo.name !== 'instantcms-mcp') {
     fail('initialize', `serverInfo.name = ${serverInfo.name}`);
   }
-  log('initialize', `ok: ${serverInfo.name}@${serverInfo.version}, protocol ${initResponse.result.protocolVersion}`);
-
-  child.stdin.write(
-    JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n'
+  log(
+    'initialize',
+    `ok: ${serverInfo.name}@${serverInfo.version}, protocol ${initResponse.result.protocolVersion}`
   );
+
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   return child;
 }
 
@@ -159,11 +164,15 @@ async function main() {
 
     const child = await spawnServer(bin, {}, 'tools mode');
 
-    const toolsResponse = await exchange(child, {
-      jsonrpc: '2.0',
-      id: 2,
-      method: 'tools/list',
-    }, 2);
+    const toolsResponse = await exchange(
+      child,
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/list',
+      },
+      2
+    );
 
     if (toolsResponse.error) fail('tools/list', JSON.stringify(toolsResponse.error));
     const tools = toolsResponse.result?.tools ?? [];
@@ -174,12 +183,16 @@ async function main() {
     }
     log('tools/list', `ok: ${tools.length} инструментов`);
 
-    const callResponse = await exchange(child, {
-      jsonrpc: '2.0',
-      id: 3,
-      method: 'tools/call',
-      params: { name: 'get_project_health', arguments: {} },
-    }, 3);
+    const callResponse = await exchange(
+      child,
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'get_project_health', arguments: {} },
+      },
+      3
+    );
 
     if (callResponse.error || callResponse.result?.isError) {
       fail('tools/call', JSON.stringify(callResponse.error ?? callResponse.result));
@@ -192,31 +205,42 @@ async function main() {
     // import() уже из установленного пакета. Проверяем это на реальном tarball.
     const codeChild = await spawnServer(bin, { INSTANTCMS_MCP_MODE: 'code' }, 'code mode');
 
-    const codeTools = await exchange(codeChild, {
-      jsonrpc: '2.0',
-      id: 2,
-      method: 'tools/list',
-    }, 2);
+    const codeTools = await exchange(
+      codeChild,
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/list',
+      },
+      2
+    );
 
     if (codeTools.error) fail('code tools/list', JSON.stringify(codeTools.error));
     const codeNames = (codeTools.result?.tools ?? []).map(t => t.name).sort();
     const expectedCode = ['api_help', 'get_server_capabilities', 'run_code'];
     if (JSON.stringify(codeNames) !== JSON.stringify(expectedCode)) {
-      fail('code tools/list', `ожидались ${expectedCode.join(', ')}, получено ${codeNames.join(', ')}`);
+      fail(
+        'code tools/list',
+        `ожидались ${expectedCode.join(', ')}, получено ${codeNames.join(', ')}`
+      );
     }
     log('code tools/list', `ok: ${codeNames.join(', ')}`);
 
-    const runResponse = await exchange(codeChild, {
-      jsonrpc: '2.0',
-      id: 3,
-      method: 'tools/call',
-      params: {
-        name: 'run_code',
-        arguments: {
-          code: "const hooks = await instantcms.list_hooks({ limit: 2 }); console.log('hooks', hooks.total, Object.keys(hooks.hooks[0]).join(','));",
+    const runResponse = await exchange(
+      codeChild,
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'run_code',
+          arguments: {
+            code: "const hooks = await instantcms.list_hooks({ limit: 2 }); console.log('hooks', hooks.total, Object.keys(hooks.hooks[0]).join(','));",
+          },
         },
       },
-    }, 3);
+      3
+    );
 
     if (runResponse.error || runResponse.result?.isError) {
       fail('code run_code', JSON.stringify(runResponse.error ?? runResponse.result));
@@ -230,12 +254,19 @@ async function main() {
     }
     log('code run_code', `ok: ${runPayload.output}`);
 
-    const denyResponse = await exchange(codeChild, {
-      jsonrpc: '2.0',
-      id: 4,
-      method: 'tools/call',
-      params: { name: 'run_code', arguments: { code: 'await instantcms.maria_execute_query({ sql: "SELECT 1" });' } },
-    }, 4);
+    const denyResponse = await exchange(
+      codeChild,
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'run_code',
+          arguments: { code: 'await instantcms.maria_execute_query({ sql: "SELECT 1" });' },
+        },
+      },
+      4
+    );
     const denyPayload = JSON.parse(denyResponse.result.content?.[0]?.text ?? '{}');
     if (!String(denyPayload.error?.message ?? '').includes('режиме tools')) {
       fail('code deny', `write-инструмент не отбит: ${JSON.stringify(denyPayload.error)}`);

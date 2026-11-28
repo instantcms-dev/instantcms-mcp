@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { trackRegisteredTools } from '../utils/tool-registry.js';
+import { DOMAIN_HANDLER, trackRegisteredTools } from '../utils/tool-registry.js';
 import { createServer } from '../server.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -153,4 +153,69 @@ describe('createServer: профиль инструментов (disableGroups)'
       await server.close();
     }
   }, 30_000);
+
+  test('skip: инструмент не регистрируется и не считается', () => {
+    const fake = new FakeMcpServer();
+    const getToolsCount = trackRegisteredTools(asMcpServer(fake), {
+      skip: name => name === 'hidden',
+    });
+    fake.tool('visible', {}, async () => ({}));
+    const skipped = (fake as unknown as { tool: (...args: unknown[]) => unknown }).tool(
+      'hidden',
+      {},
+      async () => ({})
+    );
+    expect(skipped).toBeUndefined();
+    expect(fake.registrations.map(reg => reg.name)).toEqual(['visible']);
+    expect(getToolsCount()).toBe(1);
+  });
+
+  test('capture: отдаёт имя, описание, схему и хендлер каждого инструмента', () => {
+    const fake = new FakeMcpServer();
+    const captured: Array<{
+      name: string;
+      description: string;
+      schema: unknown;
+      handler: unknown;
+    }> = [];
+    trackRegisteredTools(asMcpServer(fake), { capture: tool => captured.push(tool) });
+
+    const schema = { q: 'zod-placeholder' };
+    const handler = async () => ({ ok: true });
+    fake.tool('search', 'ищет по описанию', schema, handler);
+
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toMatchObject({
+      name: 'search',
+      description: 'ищет по описанию',
+      schema,
+    });
+    expect(typeof captured[0]?.handler).toBe('function');
+  });
+
+  test('capture: разворачивает доменный хендлер из обёртки defineTool', () => {
+    const fake = new FakeMcpServer();
+    const seen: unknown[] = [];
+    trackRegisteredTools(asMcpServer(fake), { capture: tool => seen.push(tool.handler) });
+
+    const domain = async () => ({ data: 1 });
+    const wrapper = async () => ({ content: [{ type: 'text', text: '{}' }] });
+    Object.defineProperty(wrapper, DOMAIN_HANDLER, { value: domain, enumerable: false });
+
+    fake.tool('wrapped', 'desc', {}, wrapper);
+    expect(seen[0]).toBe(domain);
+  });
+
+  test('capture: исключение наблюдателя не ломает регистрацию', async () => {
+    const fake = new FakeMcpServer();
+    const getToolsCount = trackRegisteredTools(asMcpServer(fake), {
+      capture: () => {
+        throw new Error('наблюдатель упал');
+      },
+    });
+    fake.tool('tool', 'desc', {}, async () => ({ content: [{ type: 'text', text: '{"a":1}' }] }));
+    expect(getToolsCount()).toBe(1);
+    const result = (await fake.invoke('tool')) as { structuredContent?: { a: number } };
+    expect(result.structuredContent?.a).toBe(1);
+  });
 });

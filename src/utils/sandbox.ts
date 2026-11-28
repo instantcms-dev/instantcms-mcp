@@ -153,6 +153,7 @@ function formatHandle(context: QuickJSContext, handle: QuickJSHandle): string {
   try {
     return JSON.stringify(value);
   } catch {
+    /* istanbul ignore next -- dump() уже сериализует объекты в строку */
     return String(value);
   }
 }
@@ -202,6 +203,7 @@ function bootstrapCode(names: readonly string[], unavailable: readonly string[])
 /** Имена собственных свойств globalThis внутри изолята. */
 function readGlobalNames(context: QuickJSContext): string[] {
   const probe = context.evalCode('Object.getOwnPropertyNames(globalThis)');
+  /* istanbul ignore if -- eval не падает на живом контексте */
   if (probe.error) {
     probe.error.dispose();
     return [];
@@ -223,6 +225,7 @@ function dropNewGlobals(context: QuickJSContext, baseline: readonly string[]): v
   }
   return removed;
 })()`);
+  /* istanbul ignore if -- eval не падает на живом контексте */
   if (result.error) {
     result.error.dispose();
     return;
@@ -273,7 +276,7 @@ export async function runSandboxScript(
         deferred.reject(context.newError(new Error(payload.message)));
       }
     } catch {
-      // Контекст мог умереть (прерывание) — тогда просто выходим.
+      /* istanbul ignore next -- контекст умирает только при прерывании/OOM */
       return;
     }
     // Продолжение скрипта лежит в очереди задач: без прокрутки await не
@@ -381,6 +384,7 @@ export async function runSandboxScript(
       bootstrapCode(api.names, api.unavailable ?? []),
       'bootstrap.js'
     );
+    /* istanbul ignore if -- bootstrap-код генерируется здесь же и валиден */
     if (bootstrap.error) {
       const failure = context.dump(bootstrap.error) as { message?: string; stack?: string };
       bootstrap.error.dispose();
@@ -440,6 +444,7 @@ export async function runSandboxScript(
         break;
       }
       const jobs = runtime.executePendingJobs();
+      /* istanbul ignore if -- ошибка задач ловится только на OOM/прерывании */
       if (jobs.error) {
         const dumped = context.dump(jobs.error) as { message?: string; stack?: string };
         jobs.error.dispose();

@@ -24,10 +24,10 @@
     "start": "node dist/index.js",
     "inspector": "npx @modelcontextprotocol/inspector tsx src/index.ts",
     "test": "NODE_OPTIONS=--experimental-vm-modules jest",
-    "test:tokens": "jest src/__tests__/token-budget.test.ts",
-    "test:integration": "jest src/__tests__/mcp-integration.test.ts --runInBand",
+    "test:tokens": "NODE_OPTIONS=--experimental-vm-modules jest src/__tests__/token-budget.test.ts",
+    "test:integration": "NODE_OPTIONS=--experimental-vm-modules jest src/__tests__/mcp-integration.test.ts --runInBand",
     "test:package": "node scripts/e2e-package.mjs",
-    "test:coverage": "jest --coverage",
+    "test:coverage": "NODE_OPTIONS=--experimental-vm-modules jest --coverage",
     "lint": "eslint src/ --ext .ts --max-warnings=0",
     "lint:fix": "eslint src/ --ext .ts --fix",
     "format": "prettier --write \"src/**/*.ts\"",
@@ -51,7 +51,7 @@
     "release:patch": "npm version patch",
     "release:minor": "npm version minor",
     "release:major": "npm version major",
-    "mutation:test": "stryker run",
+    "mutation:test": "NODE_OPTIONS=--experimental-vm-modules stryker run",
     "bench:code": "node scripts/bench-code-mode.mjs"
   },
   "keywords": [
