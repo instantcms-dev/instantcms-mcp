@@ -91,7 +91,9 @@ class McpProcess {
       capabilities: {},
       clientInfo: { name: 'bench-code-mode', version: '1.0.0' },
     });
-    this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    this.child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`
+    );
   }
 
   async callTool(name, args) {
@@ -133,10 +135,10 @@ console.log('категории хуков:', hooks.categories.length);`,
     title: 'Поиск: хуки про content + API компонента',
     tools: [
       ['search_hooks', { query: 'content' }],
-      ['get_component_api', { component_name: 'cmsContent' }],
+      ['get_component_api', { component_name: 'cmsModel', brief: true }],
     ],
     code: `const found = await instantcms.search_hooks({ query: 'content' });
-const api = await instantcms.get_component_api({ component_name: 'cmsContent', brief: true });
+const api = await instantcms.get_component_api({ component_name: 'cmsModel', brief: true });
 console.log('совпадений:', found.total);
 console.log('методов:', api.methods.length, 'из', api.methods_page.total);
 console.log('первые:', found.results.slice(0, 5).map(h => h.name).join(', '));`,
@@ -193,12 +195,18 @@ const toolsMode = await measure('tools');
 const codeMode = await measure('code');
 
 console.log('\nСхема (постоянный оверхед на каждый запрос)');
-console.log(`  tools: ${pad(format(toolsMode.schemaTokens) + ' ток.', 14)} ${toolsMode.tools} инструментов`);
-console.log(`  code:  ${pad(format(codeMode.schemaTokens) + ' ток.', 14)} ${codeMode.tools} инструмента`);
+console.log(
+  `  tools: ${pad(format(toolsMode.schemaTokens) + ' ток.', 14)} ${toolsMode.tools} инструментов`
+);
+console.log(
+  `  code:  ${pad(format(codeMode.schemaTokens) + ' ток.', 14)} ${codeMode.tools} инструмента`
+);
 console.log(`  экономия схемы: ${(toolsMode.schemaTokens / codeMode.schemaTokens).toFixed(1)}×\n`);
 
 console.log('Сценарии (всё, что остаётся в истории диалога)');
-console.log(`  ${pad('сценарий', 44)} ${pad('tools', 13)} ${pad('code', 12)} ${pad('выигрыш', 9)} вызовов`);
+console.log(
+  `  ${pad('сценарий', 44)} ${pad('tools', 13)} ${pad('code', 12)} ${pad('выигрыш', 9)} вызовов`
+);
 for (const [index, scenario] of toolsMode.rows.entries()) {
   const codeRow = codeMode.rows[index];
   const gain = (scenario.total / codeRow.total).toFixed(1);

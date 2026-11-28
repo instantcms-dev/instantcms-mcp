@@ -28,6 +28,9 @@ import { warmupSandbox, type SandboxLimits } from './utils/sandbox.js';
  */
 export type ServerMode = 'tools' | 'code';
 
+/** Лог режима печатаем один раз: в stateless HTTP сервер создаётся на запрос. */
+let modeLogged = false;
+
 /** Опции создания сервера. */
 export interface CreateServerOptions {
   /**
@@ -116,7 +119,10 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
     // WASM-модуль песочницы компилируется один раз на процесс: прогреваем
     // заранее, чтобы первый run_code не платил ~200 мс за компиляцию.
     void warmupSandbox().catch(() => undefined);
-    logger.info('instantcms-mcp: режим code (run_code + api_help)');
+    if (!modeLogged) {
+      modeLogged = true;
+      logger.info('instantcms-mcp: режим code (run_code + api_help)');
+    }
     return server;
   }
 

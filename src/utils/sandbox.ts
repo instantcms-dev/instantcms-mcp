@@ -392,8 +392,14 @@ export async function runSandboxScript(
   return task;
 }
 
+let warmed = false;
+
 /** Прогрев: поднять воркер и загрузить WASM до первого `run_code`. */
 export async function warmupSandbox(): Promise<void> {
+  // В stateless HTTP createServer вызывается на каждый запрос — второй и
+  // следующие прогревы ничего не дают, а дёргают IPC.
+  if (warmed) return;
+  warmed = true;
   const handle = ensureWorker();
   const { child } = handle;
   if (child.exitCode !== null) return;
