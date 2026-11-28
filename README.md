@@ -115,6 +115,38 @@ INSTANTCMS_MCP_DISABLE=templates,sources node dist/index.js
 - Мета-инструменты (`find_tool`, `get_workflow`) могут упоминать выключенные инструменты — их вызов вернёт ошибку клиента. / Meta tools (`find_tool`, `get_workflow`) may still mention disabled tools — calling them returns a client error. / 元工具（`find_tool`、`get_workflow`）仍可能提及已关闭的工具——调用会返回客户端错误。
 - Фактическое число активных инструментов показывает `get_server_capabilities`. / `get_server_capabilities` reports the actual number of active tools. / `get_server_capabilities` 显示当前实际启用的工具数量。
 
+### Режим `code` (опционально)
+
+Второй режим работы: клиент видит **три** инструмента вместо 101, а read-only инструменты доступны как функции внутри песочницы — промежуточные ответы справочников не попадают в контекст модели.
+
+```bash
+INSTANTCMS_MCP_MODE=code node dist/index.js
+```
+
+```js
+// аргумент code инструмента run_code
+const hooks = await instantcms.list_hooks({ category: 'content', brief: true, limit: 200 });
+const review = hooks.hooks.filter(h => h.name.includes('review'));
+console.log('хуков content:', hooks.total, '| про review:', review.length);
+```
+
+- Что видит клиент: `run_code`, `api_help`, `get_server_capabilities` — 2 708 симв. схемы (≈0.8k токенов) против 80 971 (≈23.8k) в режиме `tools`. / Client sees `run_code`, `api_help`, `get_server_capabilities`; the whole `tools/list` is ~0.8k tokens instead of ~23.8k. / 客户端只看到三个工具，`tools/list` 约 0.8k токенов вместо约 23.8k。
+- В песочнице нет `fs`, `net`, `process`, `require`, `fetch`, `setTimeout`; состояние `globalThis` очищается после каждого скрипта. / The sandbox has no fs/net/process/require/fetch/setTimeout; globals are cleared after each script. / 沙箱内没有 fs、net、process、require、fetch、setTimeout；每次执行后清理 globalThis。
+- Лимиты по умолчанию: 10 с, 200 вызовов API, 8 КБ вывода, 1 МБ на ответ, 64 МБ памяти. / Default limits: 10 s, 200 API calls, 8 KB output, 1 MB per response, 64 MB memory. / 默认限制：10 秒、200 次调用、8 KB 输出、单次响应 1 MB、64 MB 内存。
+- Изменяющие инструменты (`maria_execute_query` с `allow_write` и любой другой `safety: write`) в песочницу **не** попадают: они работают в режиме `tools`, где каждый вызов одобряется отдельно. / Mutating tools stay in `tools` mode, where each call can be approved separately. / 写操作工具只在 `tools` 模式下可用。
+- Справка: `instantcms.help()` — имена по группам, `instantcms.help('scaffold_crud')` — описание и JSON Schema аргументов. / `instantcms.help()` lists names by group, `instantcms.help(name)` adds the argument JSON Schema. / `instantcms.help()` 按分组列出名称，`instantcms.help(名)` 返回参数 JSON Schema。
+- Проверить выигрыш на своём сценарии: `npm run bench:code` (нужен `npm run build`). / Measure it yourself: `npm run bench:code` after `npm run build`. / 自行测量：`npm run build` 后执行 `npm run bench:code`。
+- Режим `code` несовместим с `INSTANTCMS_MCP_DISABLE` (он влияет только на `tools`); решения о доступности принимаются по `safety` и группе в манифесте. / `code` mode ignores `INSTANTCMS_MCP_DISABLE` (it only affects `tools`). / `code` 模式忽略 `INSTANTCMS_MCP_DISABLE`。
+
+### Экономные дефолты и замер / Budget defaults / 节省默认值
+
+Ответы инструментов остаются в истории диалога, поэтому по умолчанию отдаётся обзор, а детали запрашиваются явно:
+
+- `list_hooks` — `brief: true` по умолчанию: только имя, тип и категория (5 035 → 685 токенов на вызов). Полные описания: `brief: false` или `INSTANTCMS_MCP_BRIEF=full`.
+- Страница по умолчанию — 25 элементов (было 50): `get_component_api` 2 910 токенов вместо 5 900, `list_components` 2 325 вместо 3 946. Остальное добирается `cursor` из ответа.
+- Текст ответов — компактный JSON; отступы для отладки: `MCP_PRETTY_JSON=1`.
+- Замер обоих режимов: `npm run bench:code` — печатает схему `tools/list` и стоимость трёх типовых сценариев в токенах (сейчас: схема 28 413 → 1 042 токена, сценарии 17 831 → 458).
+
 ### Docker / Docker / Docker
 
 Публикуемый в GHCR образ (`docker.yml` собирает `linux/amd64` + `linux/arm64` при теге `v*`):
@@ -405,9 +437,9 @@ git push && git push --tags
 - RU: Для небольших ответов читайте `instantcms://hooks/page/first` (50 записей) или `instantcms://components/page/first` (10 записей). Используйте `page.next_cursor` в конце URI следующей страницы. Совсем компактные списки — `instantcms://hooks/summary` и `instantcms://components/summary` (имя, категория/число методов). Прежние полные URI остаются доступны.
 - EN: For smaller responses, read `instantcms://hooks/page/first` (50 entries) or `instantcms://components/page/first` (10 entries). Append `page.next_cursor` to the page URI for the next page. For very compact lists use `instantcms://hooks/summary` and `instantcms://components/summary` (name, category/method count). The existing full URIs remain available.
 - 中文：如需较小响应，请读取 `instantcms://hooks/page/first`（50 条）或 `instantcms://components/page/first`（10 条）。将 `page.next_cursor` 放到下一页 URI 末尾。更紧凑的列表可用 `instantcms://hooks/summary` 与 `instantcms://components/summary`（名称、分类/方法数量）。原有完整 URI 仍可使用。
-- RU: `get_component_api` отдаёт методы страницами (по умолчанию 50): ответ содержит `methods` и `methods_page` с `total` и `next_cursor`. Для полного списка передайте `cursor` из `methods_page.next_cursor` или увеличьте `limit` (максимум 200).
-- EN: `get_component_api` returns methods in pages (50 by default): the response carries `methods` and `methods_page` with `total` and `next_cursor`. For the full list pass `cursor` from `methods_page.next_cursor` or raise `limit` (max 200).
-- 中文：`get_component_api` 分页返回方法（默认 50）：响应包含 `methods` 与 `methods_page`（含 `total` 和 `next_cursor`）。要获取完整列表，请传入 `methods_page.next_cursor` 或提高 `limit`（最大 200）。
+- RU: `get_component_api` отдаёт методы страницами (по умолчанию 25): ответ содержит `methods` и `methods_page` с `total` и `next_cursor`. Для полного списка передайте `cursor` из `methods_page.next_cursor` или увеличьте `limit` (максимум 200).
+- EN: `get_component_api` returns methods in pages (25 by default): the response carries `methods` and `methods_page` with `total` and `next_cursor`. For the full list pass `cursor` from `methods_page.next_cursor` or raise `limit` (max 200).
+- 中文：`get_component_api` 分页返回方法（默认 25）：响应包含 `methods` 与 `methods_page`（含 `total` 和 `next_cursor`）。要获取完整列表，请传入 `methods_page.next_cursor` 或提高 `limit`（最大 200）。
 
 ### Языки инструкций / Instruction languages / 说明语言
 

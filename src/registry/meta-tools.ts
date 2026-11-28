@@ -1,22 +1,19 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { hookCategories, hooks } from '../data/hooks.js';
-import { knowledgeSummary } from '../generated/knowledge-meta.js';
 import { defineTool, defineToolWithManualResult } from '../utils/define-tool.js';
 import { findToolCategories } from '../utils/find-tool.js';
 import { getServerVersion } from '../version.js';
 import { errorResult, successResult } from '../utils/mcp-result.js';
+import { buildCapabilities } from '../tools/capabilities-tool.js';
 import { lazyModule } from '../utils/lazy-module.js';
 
-// Тяжёлые справочники (components с generated-источником, schemas,
-// version-profiles с 7.7k строк снапшотов) нужны только при вызове
-// инструментов — загружаем лениво. hooks остаётся eager: он нужен
-// knowledge-tools при регистрации describe().
+// Тяжёлые справочники (artifact-tool с упаковкой ZIP, version-profiles с 7.7k
+// строк снапшотов) нужны только при вызове инструментов — загружаем лениво.
+// Ответ о возможностях и components/schemas переехали в capabilities-tool.ts
+// и грузятся там только по вызову get_server_capabilities.
 const loadArtifactTool = lazyModule<typeof import('../tools/artifact-tool.js')>(
   '../tools/artifact-tool.js'
 );
-const loadComponents = lazyModule<typeof import('../data/components.js')>('../data/components.js');
-const loadSchemas = lazyModule<typeof import('../data/schemas.js')>('../data/schemas.js');
 const loadVersionProfiles = lazyModule<typeof import('../data/version-profiles.js')>(
   '../data/version-profiles.js'
 );
@@ -111,20 +108,10 @@ export function registerMetaTools(server: McpServer, getToolsCount: () => number
     'get_server_capabilities',
     'Версии, профили и объём базы знаний MCP-сервера. / Versions, profiles, and knowledge base size of the MCP server.',
     {},
-    () => ({
-      server_version: getServerVersion(),
-      tools_count: getToolsCount(),
-      instantcms_profiles: loadVersionProfiles().instantCmsVersionProfiles,
-      knowledge: {
-        hooks: hooks.length,
-        hook_categories: hookCategories.length,
-        components: loadComponents().components.length,
-        addon_types: Object.keys(loadSchemas().addonStructures),
-        // Какие домены подтверждены парсером закреплённого исходника,
-        // а какие написаны вручную — см. knowledge/catalog.yaml.
-        sources: knowledgeSummary,
-      },
-    })
+    () => {
+      const count = getToolsCount();
+      return buildCapabilities({ mode: 'tools', exposedTools: count, availableTools: count });
+    }
   );
 
   defineTool(

@@ -2809,9 +2809,16 @@ describe('Components Tool Extended', () => {
   });
 
   test('getComponentApi returns cmsModel', () => {
-    const result = getComponentApi('cmsModel');
+    const result = getComponentApi('cmsModel') as {
+      methods: unknown[];
+      methods_page: { limit: number; total: number; next_cursor: string | null };
+    };
     expect(result).toHaveProperty('name', 'cmsModel');
-    expect(result.methods.length).toBeGreaterThan(30);
+    // Страница по умолчанию — 25 методов (было 50): остальное по курсору.
+    expect(result.methods.length).toBeGreaterThan(20);
+    expect(result.methods_page.limit).toBe(25);
+    expect(result.methods_page.total).toBeGreaterThan(result.methods.length);
+    expect(typeof result.methods_page.next_cursor).toBe('string');
   });
 
   test('getComponentApi returns cmsTemplate', () => {

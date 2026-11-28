@@ -146,7 +146,7 @@ describe('бюджет размера ответов / response size budget / �
         arguments: { component_name: 'cmsTemplate' },
       });
       const payload = result.structuredContent as { methods_page: { limit: number } };
-      expect(payload.methods_page.limit).toBe(50);
+      expect(payload.methods_page.limit).toBe(25);
     });
   });
 });

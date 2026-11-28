@@ -10,7 +10,7 @@ describe('pagination property-based', () => {
         (items, rawLimit) => {
           const limit = rawLimit; // функция сама зажимает.
           const page = paginate(items, { limit });
-          return page.items.length <= Math.max(1, Math.min(limit === 0 ? 50 : limit, 200));
+          return page.items.length <= Math.max(1, Math.min(limit === 0 ? 25 : limit, 200));
         }
       ),
       { numRuns: 100 }
@@ -31,11 +31,11 @@ describe('pagination property-based', () => {
     );
   });
 
-  test('limit по умолчанию равен 50', () => {
+  test('limit по умолчанию равен 25', () => {
     fc.assert(
       fc.property(fc.array(fc.string(), { maxLength: 100 }), items => {
         const page = paginate(items);
-        return page.page.limit === 50;
+        return page.page.limit === 25;
       }),
       { numRuns: 20 }
     );
@@ -112,7 +112,7 @@ describe('pagination property-based', () => {
     expect(page.page.returned).toBe(0);
     expect(page.page.total).toBe(0);
     expect(page.page.next_cursor).toBeNull();
-    expect(page.page.limit).toBe(50);
+    expect(page.page.limit).toBe(25);
   });
 
   test('массив короче limit → одна страница, next_cursor=null', () => {

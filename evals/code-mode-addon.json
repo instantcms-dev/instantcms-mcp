@@ -1,0 +1,12 @@
+{
+  "name": "code mode: подготовка CRUD-дополнения",
+  "mode": "code",
+  "request": "Собери CRUD-дополнение catalog с полями title/price и проверь, что артефакты валидны.",
+  "expected_tools": ["run_code"],
+  "invariants": [
+    "схемы аргументов scaffold_crud/scaffold_addon берутся через instantcms.help(), а не угадываются",
+    "генератор вызывается с валидными аргументами с первого запуска или после исправления по тексту ошибки",
+    "validate_generated_artifacts вызывается внутри того же скрипта, наружу печатается только итог проверки",
+    "запись в БД (maria_execute_query) не используется"
+  ]
+}

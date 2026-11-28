@@ -1,4 +1,10 @@
-/** @type {import('ts-jest').JestConfigWithTsJest} */
+/**
+ * Режим `code` грузит WASM песочницы (quickjs-emscripten) через динамический
+ * `import()`, поэтому тесты запускаются с `--experimental-vm-modules`:
+ * см. скрипт `test` в package.json.
+ *
+ * @type {import('ts-jest').JestConfigWithTsJest}
+ */
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',

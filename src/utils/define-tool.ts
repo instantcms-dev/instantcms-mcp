@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
+import { DOMAIN_HANDLER } from './tool-registry.js';
 import { errorResult, successResult } from './mcp-result.js';
 
 /**
@@ -39,7 +40,7 @@ export function defineTool(
     args: Record<string, unknown>
   ) => Promise<Record<string, unknown>> | Record<string, unknown>
 ): void {
-  (server as unknown as ToolRegistrar).tool(name, description, schema, async (rawArgs: unknown) => {
+  const callHandler = async (rawArgs: unknown) => {
     try {
       const data = await handler((rawArgs ?? {}) as Record<string, unknown>);
       return successResult(data);
@@ -49,7 +50,11 @@ export function defineTool(
         tool: name,
       });
     }
-  });
+  };
+  // Доменный хендлер рядом с обёрткой: режиму `code` нужны чистые данные, а не
+  // MCP-конверт. Свойство не участвует в регистрации и не видно протоколу.
+  Object.defineProperty(callHandler, DOMAIN_HANDLER, { value: handler, enumerable: false });
+  (server as unknown as ToolRegistrar).tool(name, description, schema, callHandler);
 }
 
 /**

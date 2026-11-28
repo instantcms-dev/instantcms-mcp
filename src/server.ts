@@ -3,6 +3,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { getServerVersion } from './version.js';
 import { logger } from './utils/logger.js';
 
+import { registerCodeModeTools } from './registry/code-tools.js';
+import { buildManifest } from './registry/manifest.js';
 import { registerMetaTools } from './registry/meta-tools.js';
 import { registerGeneratorTools } from './registry/generator-tools.js';
 import { registerKnowledgeTools } from './registry/knowledge-tools.js';
@@ -14,6 +16,17 @@ import { registerResources } from './registry/resources.js';
 import { registerProjectTools } from './registry/project-tools.js';
 import { registerTemplateDevelopmentTools } from './registry/template-development-tools.js';
 import { trackRegisteredTools } from './utils/tool-registry.js';
+import { warmupSandbox, type SandboxLimits } from './utils/sandbox.js';
+
+/**
+ * Режим сервера.
+ *
+ * - `tools` (по умолчанию) — клиент видит все инструменты, каждый вызов
+ *   проходит через контекст модели и может быть одобрен человеком.
+ * - `code` — клиент видит `run_code` + `api_help` + `get_server_capabilities`,
+ *   а read-only инструменты доступны из скрипта в песочнице QuickJS.
+ */
+export type ServerMode = 'tools' | 'code';
 
 /** Опции создания сервера. */
 export interface CreateServerOptions {
@@ -23,40 +36,38 @@ export interface CreateServerOptions {
    * группы. Через окружение: INSTANTCMS_MCP_DISABLE=templates,sources.
    */
   disableGroups?: readonly string[];
+  /**
+   * Режим. По умолчанию берётся из `INSTANTCMS_MCP_MODE`, иначе `tools`.
+   */
+  mode?: ServerMode;
+  /** Переопределение лимитов песочницы (только режим `code`). */
+  limits?: Partial<SandboxLimits>;
+}
+
+/** Разбирает `INSTANTCMS_MCP_MODE`; неизвестное значение — предупреждение и `tools`. */
+export function parseServerMode(raw: string | undefined): ServerMode {
+  const value = (raw ?? '').trim().toLowerCase();
+  if (value === '' || value === 'tools') return 'tools';
+  if (value === 'code') return 'code';
+  logger.warn(`INSTANTCMS_MCP_MODE: неизвестный режим «${raw}»; используется tools`);
+  return 'tools';
 }
 
 /**
- * Имена инструментов по группам (registry-файлам).
+ * Имена инструментов по группам.
  *
- * Список не ведётся вручную: каждая группа один раз пробно регистрируется на
- * фейковый сервер, который только записывает имена. Новый инструмент попадает
- * в карту автоматически и не может разойтись с реальным набором. Ресурсы
- * фильтрации не подлежат: они не входят в контекст на каждый запрос.
+ * Список не ведётся вручную: манифест собирается из тех же registry-файлов,
+ * которые регистрируют инструменты, поэтому новая группа или инструмент не
+ * может разойтись с реальным набором. Ресурсы фильтрации не подлежат: они не
+ * входят в контекст на каждый запрос.
  */
 function collectToolGroups(): Map<string, Set<string>> {
   const groups = new Map<string, Set<string>>();
-  const recorder = (group: string): McpServer => {
-    const names = groups.get(group) ?? new Set<string>();
-    groups.set(group, names);
-    const noop = () => undefined;
-    return new Proxy(
-      {},
-      {
-        get: (_target, prop) =>
-          prop === 'tool' ? (name: string) => names.add(String(name)) : noop,
-      }
-    ) as unknown as McpServer;
-  };
-
-  registerMetaTools(recorder('meta'), () => 0);
-  registerGeneratorTools(recorder('generators'));
-  registerKnowledgeTools(recorder('knowledge'));
-  registerDatabaseTools(recorder('database'));
-  registerSourceTools(recorder('sources'));
-  registerLanguageTools(recorder('languages'));
-  registerExtensionTools(recorder('extensions'));
-  registerProjectTools(recorder('project'));
-  registerTemplateDevelopmentTools(recorder('templates'));
+  for (const entry of buildManifest()) {
+    const names = groups.get(entry.group) ?? new Set<string>();
+    groups.set(entry.group, names);
+    names.add(entry.name);
+  }
   return groups;
 }
 
@@ -93,11 +104,21 @@ function parseDisableGroupsEnv(): string[] {
 }
 
 export function createServer(options: CreateServerOptions = {}): McpServer {
+  const mode = options.mode ?? parseServerMode(process.env.INSTANTCMS_MCP_MODE);
   const server = new McpServer({
     name: 'instantcms-mcp',
     version: getServerVersion(),
     description: 'MCP сервер для разработки дополнений и шаблонов InstantCMS 2',
   });
+
+  if (mode === 'code') {
+    registerCodeModeTools(server, { limits: options.limits });
+    // WASM-модуль песочницы компилируется один раз на процесс: прогреваем
+    // заранее, чтобы первый run_code не платил ~200 мс за компиляцию.
+    void warmupSandbox().catch(() => undefined);
+    logger.info('instantcms-mcp: режим code (run_code + api_help)');
+    return server;
+  }
 
   const groups = collectToolGroups();
   const disabled = resolveDisabledNames(groups, options.disableGroups ?? parseDisableGroupsEnv());

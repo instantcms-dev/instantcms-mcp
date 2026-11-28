@@ -39,9 +39,24 @@ describe('defineTool', () => {
       content: Array<{ text: string }>;
       structuredContent: Record<string, unknown>;
     };
-    expect(result.content[0].text).toContain('"ok": true');
+    // По умолчанию текст компактный (без отступов): он уходит модели на каждый
+    // вызов, а отступы стоят +13…+58% размера. Pretty-print — MCP_PRETTY_JSON=1.
+    expect(result.content[0].text).toBe('{"ok":true,"n":7}');
+    expect(JSON.parse(result.content[0].text)).toEqual({ ok: true, n: 7 });
     expect(result.structuredContent.ok).toBe(true);
     expect(result.structuredContent.n).toBe(7);
+  });
+
+  test('MCP_PRETTY_JSON=1 → отступы возвращаются', async () => {
+    jest.resetModules();
+    process.env.MCP_PRETTY_JSON = '1';
+    try {
+      const { successResult } = await import('../utils/mcp-result.js');
+      expect(successResult({ ok: true, n: 7 }).content[0].text).toContain('"ok": true');
+    } finally {
+      delete process.env.MCP_PRETTY_JSON;
+      jest.resetModules();
+    }
   });
 
   test('handler throws → errorResult TOOL_EXECUTION_ERROR', async () => {

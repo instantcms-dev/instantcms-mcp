@@ -25,6 +25,7 @@ import {
 import { hookCategories } from '../data/hooks.js';
 import { defineTool, defineToolWithManualResult } from '../utils/define-tool.js';
 import { errorResult, successResult } from '../utils/mcp-result.js';
+import { briefByDefault } from '../utils/defaults.js';
 import { lazyModule } from '../utils/lazy-module.js';
 
 // templateStructure читается только в handler — загружаем лениво.
@@ -51,14 +52,16 @@ export function registerKnowledgeTools(server: McpServer): void {
         .boolean()
         .optional()
         .describe(
-          'Компактный обзор: только имя, тип и категория, без описаний (детали — get_hook_details). / Compact overview: name, type, and category only, no descriptions (use get_hook_details for details).'
+          'Компактный обзор: только имя, тип и категория, без описаний (детали — get_hook_details). По умолчанию true; brief: false или INSTANTCMS_MCP_BRIEF=full возвращает полные описания. / Compact overview: name, type, and category only, no descriptions (use get_hook_details for details). Defaults to true; brief: false or INSTANTCMS_MCP_BRIEF=full restores full descriptions.'
         ),
     },
     async ({ category, type, limit, cursor, brief }: any) => {
-      const result = listHooks(category, type, { limit, cursor }, brief === true) as Record<
-        string,
-        unknown
-      >;
+      const result = listHooks(
+        category,
+        type,
+        { limit, cursor },
+        briefByDefault(brief as boolean | undefined)
+      ) as Record<string, unknown>;
       return result;
     }
   );
@@ -109,7 +112,7 @@ export function registerKnowledgeTools(server: McpServer): void {
       limit: z
         .number()
         .optional()
-        .describe('Сколько методов вернуть за раз (по умолчанию 50, максимум 200)'),
+        .describe('Сколько методов вернуть за раз (по умолчанию 25, максимум 200)'),
       brief: z
         .boolean()
         .optional()

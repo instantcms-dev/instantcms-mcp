@@ -38,9 +38,12 @@ function estimateTokens(text: string): number {
 const json = (value: unknown): string => JSON.stringify(value) ?? '';
 const format = (value: number): string => value.toLocaleString('ru-RU');
 
-async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+async function withClient<T>(
+  fn: (client: Client) => Promise<T>,
+  options: { mode?: 'tools' | 'code' } = {}
+): Promise<T> {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const server = createServer();
+  const server = createServer(options);
   const client = new Client({ name: 'token-budget', version: '1.0.0' });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
@@ -111,12 +114,14 @@ describe('бюджет токенов / token budget / 令牌预算', () => {
     // означает, что ответ стал дороже: либо расширен справочник, либо
     // уехали дефолты пагинации.
     const calls: Array<[string, Record<string, unknown>, number]> = [
-      ['get_server_capabilities', {}, 900],
-      ['list_hooks', {}, 15_500],
-      ['list_hooks', { brief: true }, 4_000],
-      ['get_component_api', { component_name: 'cmsTemplate' }, 19_000],
-      ['get_component_api', { component_name: 'cmsTemplate', brief: true }, 7_000],
-      ['compare_instantcms_versions', { from: '2.16', to: '2.18.2' }, 13_000],
+      ['get_server_capabilities', {}, 700],
+      // brief и страница 25 — дефолт с 1.9.0 (было 14 093 и 19 000+).
+      ['list_hooks', {}, 1_700],
+      ['list_hooks', { brief: true }, 1_700],
+      ['list_hooks', { brief: false }, 6_700],
+      ['get_component_api', { component_name: 'cmsTemplate' }, 7_700],
+      ['get_component_api', { component_name: 'cmsTemplate', brief: true }, 2_300],
+      ['compare_instantcms_versions', { from: '2.16', to: '2.18.2' }, 9_600],
       [
         'scaffold_crud',
         {
@@ -127,7 +132,7 @@ describe('бюджет токенов / token budget / 令牌预算', () => {
           ],
           options: { use_seo: true, use_slug: true },
         },
-        17_500,
+        16_700,
       ],
     ];
 
@@ -142,6 +147,58 @@ describe('бюджет токенов / token budget / 令牌预算', () => {
         if (tokens > budget) over.push(`${name}: ${format(tokens)} > ${format(budget)}`);
       }
       expect(over).toEqual([]);
+    });
+  });
+  test('code mode: схема укладывается в бюджет и описывает справку', async () => {
+    const tokens = await withClient(
+      async client => {
+        const { tools } = await client.listTools();
+        expect(tools.map(tool => tool.name).sort()).toEqual([
+          'api_help',
+          'get_server_capabilities',
+          'run_code',
+        ]);
+        const description = tools.find(tool => tool.name === 'run_code')?.description ?? '';
+        // Описание run_code должно объяснять, где справка и какие лимиты.
+        expect(description).toContain('instantcms.help()');
+        expect(description).toContain('read-only');
+        return estimateTokens(json(tools));
+      },
+      { mode: 'code' }
+    );
+
+    process.stdout.write(`code tools/list: ${format(tokens)} токенов (бюджет 3 000)\n`);
+    // 101 инструмент в режиме tools стоит ~28.5 тыс.; 3 инструмента — в разы меньше.
+    expect(tokens).toBeLessThanOrEqual(3_000);
+  });
+
+  test('дефолт brief: обзор без описаний, INSTANTCMS_MCP_BRIEF=full возвращает описания', async () => {
+    const first = await withClient(async client => {
+      const result = await client.callTool({ name: 'list_hooks', arguments: { limit: 3 } });
+      const payload = result.structuredContent as { hooks: Array<Record<string, unknown>> };
+      return payload.hooks;
+    });
+    expect(first.length).toBeGreaterThan(0);
+    expect(Object.keys(first[0] ?? {})).toEqual(['name', 'type', 'category']);
+
+    process.env.INSTANTCMS_MCP_BRIEF = 'full';
+    try {
+      const full = await withClient(async client => {
+        const result = await client.callTool({ name: 'list_hooks', arguments: { limit: 3 } });
+        const payload = result.structuredContent as { hooks: Array<Record<string, unknown>> };
+        return payload.hooks;
+      });
+      expect(Object.keys(full[0] ?? {})).toContain('description');
+    } finally {
+      delete process.env.INSTANTCMS_MCP_BRIEF;
+    }
+  });
+
+  test('дефолт страницы — 25 элементов', async () => {
+    await withClient(async client => {
+      const result = await client.callTool({ name: 'list_hooks', arguments: {} });
+      const payload = result.structuredContent as { page: { limit: number } };
+      expect(payload.page.limit).toBe(25);
     });
   });
 });

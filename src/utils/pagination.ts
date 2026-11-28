@@ -1,10 +1,19 @@
+/**
+ * Размер страницы по умолчанию.
+ *
+ * Было 50: один вызов `list_controllers` отдавал 12 997 символов (≈3.8k
+ * токенов) и оставался в истории. 25 даёт тот же обзор за половину цены, а
+ * курсор `next_cursor` позволяет добрать остальное осознанно.
+ */
+export const DEFAULT_PAGE_LIMIT = 25;
+
 export interface PageOptions {
   cursor?: string;
   limit?: number;
 }
 
 export function paginate<T>(items: T[], options: PageOptions = {}) {
-  const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
+  const limit = Math.min(Math.max(options.limit ?? 25, 1), 200);
   const offset = decodeCursor(options.cursor);
   const page = items.slice(offset, offset + limit);
   const nextOffset = offset + page.length;
