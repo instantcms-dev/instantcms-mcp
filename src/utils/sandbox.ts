@@ -1,45 +1,33 @@
 /**
- * Песочница режима `code`: исполнение скрипта модели в изоляции QuickJS.
+ * Супервизор песочницы режима `code`.
  *
- * Почему QuickJS, а не `node:vm` и не дочерний процесс:
- *  - `node:vm` — не граница безопасности (побег в одну строку), для режима,
- *    где код пишет LLM, этого мало;
- *  - `node --permission` на Node 22 блокирует fs и child_process, но НЕ сеть
- *    (проверено на 22.23.4), то есть дырка остаётся;
- *  - QuickJS собран в WASM и по построению не имеет ни `fs`, ни `net`, ни
- *    `process` — наружу видны только функции, которые мы положим сами.
+ * Скрипт модели исполняется в отдельном процессе (`sandbox-worker.ts`), а этот
+ * модуль отвечает за его жизнь и за проксирование вызовов инструментов:
  *
- * Изоляция здесь не самоцель, а способ не тащить в контекст модели всё, что
- * вернули промежуточные вызовы: скрипт перебирает справочники внутри
- * песочницы и печатает только итог.
+ *   run_code → supervisor ──IPC──► worker (QuickJS)
+ *                   ▲                 │
+ *                   └── handlers ─────┘  (инструменты живут в родителе)
  *
- * Почему SYNC-вариант, а не ASYNCIFY. Проверено на quickjs-emscripten 0.32:
- * asyncify-вариант ломается, когда в одном процессе за жизнь модуля делается
- * несколько приостановок подряд (второй `await` в скрипте возвращается
- * отказом/зависанием), а освобождение рантайма роняет WASM с assertion
- * `ref_count == 0`. Поэтому:
-
- *  - модуль/рантайм/контекст создаются ОДИН раз и переиспользуются;
- *  - хост-функция возвращает не значение, а `newPromise()`, который
- *    разрешается, когда хендлер инструмента отработает;
- *  - между разрешением промиса и продолжением скрипта прокручивается очередь
- *    задач VM (`runtime.executePendingJobs`), как и описано в README библиотеки.
+ * Почему процесс, а не VM в текущем. Динамические пробы 1.9.0 показали три
+ * проблемы одного процесса:
  *
- * Рантайм не освобождается: у QuickJS это assertions при живых объектах, а
- * переиспользование одного контекста дешевле и безопаснее. Плата — состояние
- * `globalThis` между запусками; после каждого скрипта мы убираем свои свойства,
- * а переменные внутри скрипта умирают вместе с его функцией.
+ *  1. два одновременных `run_code` смешивали вывод и результат — общий
+ *     `globalThis` и общий `console` (в HTTP-режиме это утечка между
+ *     запросами);
+ *  2. неконфигурируемое свойство `globalThis`, созданное скриптом, было видно
+ *     следующему запуску — тоже утечка;
+ *  3. глубоко вложенный JSON/выражение переполняли WASM-стек внутри парсера
+ *     QuickJS, и `RangeError` из wasm **убивал процесс MCP-сервера** —
+ *     удалённый DoS одной строкой кода.
+ *
+ * Первые две закрываются очисткой и проверкой в воркере, третья — только
+ * изоляцией: падение воркера супервизор переживает и поднимает новый. Плюс
+ * воркер стартует с `--max-old-space-size=256`, а очередь гарантирует, что
+ * одновременно исполняется ровно один скрипт.
  */
-import {
-  RELEASE_SYNC,
-  newQuickJSWASMModule,
-  shouldInterruptAfterDeadline,
-  type QuickJSContext,
-  type QuickJSDeferredPromise,
-  type QuickJSRuntime,
-  type QuickJSHandle,
-  type QuickJSWASMModule,
-} from 'quickjs-emscripten';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 
 /** Лимиты исполнения. */
 export interface SandboxLimits {
@@ -85,6 +73,8 @@ export interface SandboxOutcome {
   timedOut: boolean;
   truncatedOutput: boolean;
   durationMs: number;
+  /** Воркер попросил перезапуск (остались неконфигурируемые глобалы). */
+  restart?: boolean;
 }
 
 /** Минимальный контракт API, который видит скрипт. */
@@ -103,433 +93,320 @@ export interface SandboxApi {
    * Нужны, чтобы обращение к ним давало внятную ошибку, а не `not a function`.
    */
   unavailable?: readonly string[];
+  /**
+   * Read-only инструменты, выключенные в песочнице из-за доступа к хосту
+   * (БД, файловая система, сеть). Сообщение об ошибке другое: дело не в записи,
+   * а в том, что доступ к хосту не включён оператором.
+   */
+  hostRestricted?: readonly string[];
 }
 
-interface SandboxState {
-  module: QuickJSWASMModule;
-  runtime: QuickJSRuntime;
-  context: QuickJSContext;
-  /** После прерывания/OOM контекст может быть непригоден — тогда берём новый. */
-  poisoned: boolean;
+interface WorkerHandle {
+  child: ChildProcess;
+  buffer: string;
+  stderr: string;
 }
 
-let statePromise: Promise<SandboxState> | null = null;
+let worker: WorkerHandle | null = null;
 
-async function createState(limits: SandboxLimits): Promise<SandboxState> {
-  const module = await newQuickJSWASMModule(RELEASE_SYNC);
-  const runtime = module.newRuntime({ memoryLimitBytes: limits.memoryLimitBytes });
-  const context = runtime.newContext();
-  return { module, runtime, context, poisoned: false };
-}
+/** Очередь: одновременно в воркере исполняется ровно один скрипт. */
+let queue: Promise<unknown> = Promise.resolve();
 
-async function getState(limits: SandboxLimits): Promise<SandboxState> {
-  if (statePromise) {
-    const current = await statePromise;
-    if (!current.poisoned && current.runtime.alive && current.context.alive) return current;
-    statePromise = createState(limits);
-  } else {
-    statePromise = createState(limits);
+/**
+ * Сколько скриптов может ждать в очереди.
+ *
+ * Без ограничения поток HTTP-запросов копит работу: каждый `run_code` держит
+ * до 10 секунд CPU, и очередь растёт быстрее, чем пустеет. Превышение — отказ
+ * сразу, а не через минуту ожидания.
+ */
+const MAX_QUEUED_RUNS = 8;
+let queuedRuns = 0;
+
+/**
+ * Как запускать воркер.
+ *
+ * В собранном пакете это `node dist/utils/sandbox-worker.js`. В тестах
+ * (ts-jest) рядом лежит только `.ts`, а `node --experimental-strip-types`
+ * не годится: пакет объявлен CommonJS, и ESM-синтаксис в `.ts` не проходит.
+ * Поэтому в тестах воркер запускается через `tsx` из devDependencies.
+ */
+export function resolveWorkerCommand(dir: string = __dirname): { command: string; args: string[] } {
+  const jsFile = path.join(dir, 'sandbox-worker.js');
+  if (existsSync(jsFile)) {
+    return { command: process.execPath, args: ['--max-old-space-size=256', jsFile] };
   }
-  return statePromise;
+  const tsFile = path.join(dir, 'sandbox-worker.ts');
+  const tsxBin = path.join(dir, '..', '..', 'node_modules', '.bin', 'tsx');
+  if (existsSync(tsFile) && existsSync(tsxBin)) {
+    return { command: tsxBin, args: [tsFile] };
+  }
+  // Последний шанс: Node без сборки (сработает в ESM-пакете или новее 22).
+  return {
+    command: process.execPath,
+    args: ['--experimental-strip-types', '--max-old-space-size=256', tsFile],
+  };
 }
 
-const json = (value: unknown): string => {
-  try {
-    return JSON.stringify(value) ?? 'null';
-  } catch {
-    return JSON.stringify(String(value));
-  }
-};
+function spawnWorker(): WorkerHandle {
+  const { command, args } = resolveWorkerCommand();
+  const child = spawn(command, args, {
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    // Воркеру не нужны секреты родителя: инструменты вызываются через IPC,
+    // а сам он исполняет только QuickJS.
+    env: { PATH: process.env.PATH ?? '', NODE_OPTIONS: '' },
+  });
+  const handle: WorkerHandle = { child, buffer: '', stderr: '' };
+  child.stderr?.on('data', chunk => {
+    handle.stderr = `${handle.stderr}${chunk}`.slice(-4000);
+  });
+  child.on('exit', () => {
+    if (worker === handle) worker = null;
+  });
+  return handle;
+}
 
-const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
-
-/** Строковое представление хендла для `console.*`. */
-function formatHandle(context: QuickJSContext, handle: QuickJSHandle): string {
-  const value = context.dump(handle);
-  if (typeof value === 'string') return value;
-  if (value instanceof Error) return `${value.name}: ${value.message}`;
-  if (typeof value === 'undefined') return 'undefined';
-  if (value === null) return 'null';
-  try {
-    return JSON.stringify(value);
-  } catch {
-    /* istanbul ignore next -- dump() уже сериализует объекты в строку */
-    return String(value);
+function ensureWorker(): WorkerHandle {
+  if (!worker || worker.child.exitCode !== null || worker.child.killed) {
+    worker = spawnWorker();
   }
+  return worker;
+}
+
+/** Аккуратно завершает воркер (тесты, SIGINT). */
+export async function shutdownSandbox(): Promise<void> {
+  const current = worker;
+  worker = null;
+  if (!current) return;
+  const { child } = current;
+  if (child.exitCode !== null) return;
+  await new Promise<void>(resolve => {
+    /* istanbul ignore next -- эскалация SIGKILL, если воркер игнорирует SIGTERM */
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      resolve();
+    }, 1000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    child.kill();
+  });
+}
+
+// При выходе сервера воркер не должен остаться сиротой.
+/* istanbul ignore next -- хук процесса, в тестах не исполняется */
+process.once('exit', () => {
+  worker?.child.kill();
+});
+
+interface WorkerMessage {
+  type: 'log' | 'call' | 'help' | 'done' | 'pong';
+  text?: string;
+  id?: number;
+  name?: string;
+  argsJson?: string;
+  outcome?: SandboxOutcome;
+}
+
+/** Исполнение одного скрипта в уже поднятом (или новом) воркере. */
+function runOnce(
+  handle: WorkerHandle,
+  code: string,
+  api: SandboxApi,
+  limits: SandboxLimits,
+  startedAt: number
+): Promise<SandboxOutcome> {
+  const { child } = handle;
+  const chunks: string[] = [];
+  let settled = false;
+
+  return new Promise<SandboxOutcome>(resolve => {
+    const finish = (outcome: SandboxOutcome): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off('message', onMessage);
+      child.off('exit', onExit);
+      resolve(outcome);
+    };
+
+    const fail = (message: string, extra: Partial<SandboxOutcome> = {}): void => {
+      const stderr = handle.stderr.trim();
+      finish({
+        output: chunks.join('\n'),
+        calls: [],
+        error: {
+          message: stderr ? `${message}\n${stderr.slice(-800)}` : message,
+        },
+        timedOut: false,
+        truncatedOutput: false,
+        durationMs: Date.now() - startedAt,
+        ...extra,
+      });
+    };
+
+    // Жёсткий таймаут супервизора: воркер сам ограничен дедлайном, но если он
+    // завис в WASM (например, на гигантском парсинге) — убиваем принудительно.
+    /* istanbul ignore next -- сработает только на зависании WASM: воркер
+       сам ограничен дедлайном, и сюда мы попадаем лишь если он не ответил
+       вообще (зависший WASM или забитый event loop). */
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      if (worker === handle) worker = null;
+      fail('Песочница не ответила за отведённое время и была перезапущена', { timedOut: true });
+    }, limits.timeoutMs + 5000);
+
+    const onExit = (code: number | null): void => {
+      if (worker === handle) worker = null;
+      fail(`Песочница аварийно завершилась (код ${code ?? 'null'})`);
+    };
+
+    const onMessage = (message: WorkerMessage): void => {
+      if (message.type === 'log') {
+        /* istanbul ignore next -- воркер всегда присылает text */
+        chunks.push(message.text ?? '');
+        return;
+      }
+      if (message.type === 'done') {
+        /* istanbul ignore next -- воркер всегда присылает outcome */
+        const outcome = message.outcome ?? {
+          output: chunks.join('\n'),
+          calls: [],
+          timedOut: false,
+          truncatedOutput: false,
+          durationMs: Date.now() - startedAt,
+        };
+        finish({ ...outcome, output: outcome.output || chunks.join('\n') });
+        if (outcome.restart) {
+          child.kill();
+          if (worker === handle) worker = null;
+        }
+        return;
+      }
+      if (message.type === 'call') {
+        /* istanbul ignore next -- id/name/argsJson формирует наш же воркер, дефолты защитные */
+        const id = message.id ?? 0;
+        /* istanbul ignore next -- см. выше */
+        const name = message.name ?? '';
+        let args: unknown;
+        /* istanbul ignore next -- воркер всегда присылает валидный JSON */
+        try {
+          /* istanbul ignore next -- см. выше */
+          args = message.argsJson?.trim() ? JSON.parse(message.argsJson) : {};
+        } catch {
+          /* istanbul ignore next -- воркер сериализует аргументы JSON.stringify */
+          args = {};
+        }
+        void (async () => {
+          let payload: string;
+          try {
+            const result = await api.invoke(name, args);
+            payload = JSON.stringify(result);
+            // Размер ответа ограничиваем здесь, в родителе: именно он знает
+            // лимит, а воркер лишь фиксирует факт в журнале.
+            if (Buffer.byteLength(payload, 'utf8') > limits.maxResultBytes) {
+              payload = JSON.stringify({
+                ok: false,
+                error: {
+                  code: 'RESULT_TOO_LARGE',
+                  message: `Ответ инструмента больше ${limits.maxResultBytes} символов — запросите меньше данных (brief/limit/page).`,
+                },
+              });
+            }
+          } catch (error) {
+            payload = JSON.stringify({
+              ok: false,
+              error: {
+                code: 'TOOL_EXECUTION_ERROR',
+                message: error instanceof Error ? error.message : String(error),
+              },
+            });
+          }
+          if (settled) return;
+          child.send({ type: 'call-result', id, payload });
+        })();
+        return;
+      }
+      if (message.type === 'help') {
+        /* istanbul ignore next -- id формирует наш же воркер */
+        const id = message.id ?? 0;
+        let payload: string;
+        try {
+          payload = JSON.stringify(api.help(message.name ?? null));
+        } catch (error) {
+          payload = JSON.stringify({ error: { message: String(error) } });
+        }
+        child.send({ type: 'help-result', id, payload });
+      }
+    };
+
+    child.on('message', onMessage);
+    child.on('exit', onExit);
+    child.send({
+      type: 'run',
+      code,
+      names: api.names,
+      unavailable: api.unavailable ?? [],
+      hostRestricted: api.hostRestricted ?? [],
+      limits,
+    });
+  });
 }
 
 /**
- * Скрипт-обвязка внутри изолята: превращает `__call`/`__help` в удобный
- * `instantcms.*`. Имена инструментов — валидные идентификаторы, поэтому
- * плоский объект работает без Proxy.
+ * Прогоняет скрипт в песочнице.
+ *
+ * Вызовы сериализуются: воркер один, второй скрипт ждёт первого. Это не
+ * только про корректность (общий `globalThis`), но и про справедливость: один
+ * тяжёлый скрипт не съест CPU у нескольких параллельных HTTP-запросов.
  */
-function bootstrapCode(names: readonly string[], unavailable: readonly string[]): string {
-  return `(function(){
-  const names = ${json(names)};
-  const forbidden = ${json(unavailable)};
-  // Хост-функции возвращают промис, который разрешается, когда инструмент
-  // отработает, поэтому вызовы асинхронные и требуют await.
-  const call = (name) => async (args) => {
-    const payload = JSON.stringify(args === undefined ? {} : args);
-    const raw = await __call(name, payload);
-    const res = JSON.parse(raw);
-    if (!res.ok) { const err = new Error(res.error.message); err.name = res.error.code; err.code = res.error.code; throw err; }
-    return res.data;
-  };
-  const api = {};
-  for (const name of names) api[name] = call(name);
-  api.help = async (name) => JSON.parse(await __help(typeof name === 'string' ? name : ''));
-  // Отсутствующее имя — не undefined, а понятная ошибка: иначе модель получает
-  // «instantcms.maria_execute_query is not a function» и не понимает, что дело
-  // в режиме, а не в опечатке.
-  const explain = (name) => {
-    if (forbidden.indexOf(name) >= 0) {
-      return 'Инструмент «' + name + '» изменяет состояние и в режиме code недоступен — он работает в режиме tools, где каждый вызов одобряется отдельно.';
-    }
-    return 'Нет инструмента «' + name + '». Список доступного: instantcms.help()';
-  };
-  globalThis.instantcms = new Proxy(api, {
-    get(target, prop) {
-      if (typeof prop !== 'string') return undefined;
-      if (prop === 'help') return target.help;
-      const fn = target[prop];
-      if (fn) return fn;
-      return function missing() { throw new Error(explain(prop)); };
-    },
-  });
-})();`;
-}
-
-/** Имена собственных свойств globalThis внутри изолята. */
-function readGlobalNames(context: QuickJSContext): string[] {
-  const probe = context.evalCode('Object.getOwnPropertyNames(globalThis)');
-  /* istanbul ignore if -- eval не падает на живом контексте */
-  if (probe.error) {
-    probe.error.dispose();
-    return [];
-  }
-  const names = context.dump(probe.value);
-  probe.value.dispose();
-  return Array.isArray(names) ? names.map(String) : [];
-}
-
-/** Удаляет глобалы, появившиеся за время скрипта (состояние между запусками). */
-function dropNewGlobals(context: QuickJSContext, baseline: readonly string[]): void {
-  if (baseline.length === 0) return;
-  const result = context.evalCode(`(() => {
-  const keep = new Set(${json(baseline)});
-  let removed = 0;
-  for (const key of Object.getOwnPropertyNames(globalThis)) {
-    if (keep.has(key)) continue;
-    try { if (delete globalThis[key]) removed++; } catch (error) { /* non-configurable */ }
-  }
-  return removed;
-})()`);
-  /* istanbul ignore if -- eval не падает на живом контексте */
-  if (result.error) {
-    result.error.dispose();
-    return;
-  }
-  result.value.dispose();
-}
-
 export async function runSandboxScript(
   code: string,
   api: SandboxApi,
   limits: SandboxLimits = DEFAULT_LIMITS
 ): Promise<SandboxOutcome> {
-  const started = Date.now();
-  const deadline = started + limits.timeoutMs;
-  const calls: SandboxCallRecord[] = [];
-  const chunks: string[] = [];
-  let bytes = 0;
-  let truncatedOutput = false;
-  let callCount = 0;
-  let timedOut = false;
-
-  const { runtime, context } = await getState(limits);
-  const handles: QuickJSHandle[] = [];
-  const deferreds: QuickJSDeferredPromise[] = [];
-
-  const append = (kind: string, args: QuickJSHandle[]): void => {
-    if (truncatedOutput) return;
-    const line = args.map(handle => formatHandle(context, handle)).join(' ');
-    const text = kind === 'log' ? line : `[${kind}] ${line}`;
-    const size = Buffer.byteLength(text, 'utf8') + 1;
-    if (bytes + size > limits.maxOutputBytes) {
-      truncatedOutput = true;
-      return;
-    }
-    bytes += size;
-    chunks.push(text);
-  };
-
-  /** Разрешение/отклонение отложенного промиса + прокрутка очереди задач VM. */
-  const settleDeferred = (
-    deferred: QuickJSDeferredPromise,
-    payload: { ok: true; text: string } | { ok: false; message: string }
-  ): void => {
-    try {
-      if (payload.ok) {
-        deferred.resolve(context.newString(payload.text));
-      } else {
-        deferred.reject(context.newError(new Error(payload.message)));
-      }
-    } catch {
-      /* istanbul ignore next -- контекст умирает только при прерывании/OOM */
-      return;
-    }
-    // Продолжение скрипта лежит в очереди задач: без прокрутки await не
-    // проснётся. Планируем вне стека VM, чтобы не переиспользовать контекст
-    // во время исполнения хост-функции.
-    setImmediate(() => {
-      try {
-        if (runtime.alive) runtime.executePendingJobs();
-      } catch {
-        // см. выше
-      }
-    });
-  };
-
-  const dispatch = (name: string, rawArgs: string, deferred: QuickJSDeferredPromise): void => {
-    callCount += 1;
-    const callStarted = Date.now();
-    if (callCount > limits.maxCalls) {
-      calls.push({ tool: name, ok: false, ms: 0, bytes: 0, error: 'CALL_LIMIT' });
-      settleDeferred(deferred, {
-        ok: false,
-        message: `Превышен лимит вызовов API: ${limits.maxCalls} за скрипт. Разбейте работу на несколько run_code.`,
-      });
-      return;
-    }
-    let args: unknown;
-    try {
-      args = rawArgs.trim() === '' ? {} : JSON.parse(rawArgs);
-    } catch {
-      args = {};
-    }
-    void (async () => {
-      try {
-        const result = await api.invoke(name, args);
-        const serialized = json(result);
-        if (Buffer.byteLength(serialized, 'utf8') > limits.maxResultBytes) {
-          calls.push({
-            tool: name,
-            ok: false,
-            ms: Date.now() - callStarted,
-            bytes: 0,
-            error: 'RESULT_TOO_LARGE',
-          });
-          settleDeferred(deferred, {
-            ok: false,
-            message: `Ответ инструмента больше ${limits.maxResultBytes} символов — запросите меньше данных (brief/limit/page).`,
-          });
-          return;
-        }
-        calls.push({
-          tool: name,
-          ok: (result as { ok: boolean }).ok,
-          ms: Date.now() - callStarted,
-          bytes: Buffer.byteLength(serialized, 'utf8'),
-        });
-        settleDeferred(deferred, { ok: true, text: serialized });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        calls.push({
-          tool: name,
-          ok: false,
-          ms: Date.now() - callStarted,
-          bytes: 0,
-          error: message.slice(0, 200),
-        });
-        settleDeferred(deferred, { ok: false, message });
-      }
-    })();
-  };
-
-  try {
-    runtime.setInterruptHandler(shouldInterruptAfterDeadline(deadline));
-
-    // console.* внутри изолята пишет в буфер, а не в stdout процесса.
-    const consoleHandle = context.newObject();
-    for (const kind of ['log', 'info', 'warn', 'error'] as const) {
-      const fn = context.newFunction(kind, (...args: QuickJSHandle[]) => {
-        append(kind, args);
-      });
-      context.setProp(consoleHandle, kind, fn);
-      handles.push(fn);
-    }
-    handles.push(consoleHandle);
-    context.setProp(context.global, 'console', consoleHandle);
-
-    const callHandle = context.newFunction('__call', (nameHandle, argsHandle) => {
-      const name = context.getString(nameHandle);
-      const rawArgs = context.getString(argsHandle);
-      const deferred = context.newPromise();
-      deferreds.push(deferred);
-      dispatch(name, rawArgs, deferred);
-      return deferred.handle;
-    });
-    handles.push(callHandle);
-    context.setProp(context.global, '__call', callHandle);
-
-    const helpHandle = context.newFunction('__help', nameHandle => {
-      const name = context.getString(nameHandle);
-      return context.newString(json(api.help(name === '' ? null : name)));
-    });
-    handles.push(helpHandle);
-    context.setProp(context.global, '__help', helpHandle);
-
-    const bootstrap = context.evalCode(
-      bootstrapCode(api.names, api.unavailable ?? []),
-      'bootstrap.js'
-    );
-    /* istanbul ignore if -- bootstrap-код генерируется здесь же и валиден */
-    if (bootstrap.error) {
-      const failure = context.dump(bootstrap.error) as { message?: string; stack?: string };
-      bootstrap.error.dispose();
-      return {
-        output: chunks.join('\n'),
-        calls,
-        error: {
-          message: failure?.message ?? 'Ошибка инициализации песочницы',
-          stack: failure?.stack,
-        },
-        timedOut: false,
-        truncatedOutput,
-        durationMs: Date.now() - started,
-      };
-    }
-    bootstrap.value.dispose();
-
-    // Снимок глобалов до запуска: после скрипта удаляем всё, что он завёл в
-    // globalThis, иначе состояние протекает между запусками (проверено:
-    // `globalThis.leak = 42` было видно в следующем run_code).
-    const baseline = readGlobalNames(context);
-
-    // Скрипт оборачивается в async-функцию: `await` — обычная практика модели,
-    // а верхний промис мы дождёмся сами через очередь задач VM.
-    const userCode = `(async () => {\n"use strict";\n${code}\n})()`;
-    const result = context.evalCode(userCode, 'run-code.js');
-    if (result.error) {
-      const failure = context.dump(result.error) as {
-        message?: string;
-        stack?: string;
-        name?: string;
-      };
-      result.error.dispose();
-      const message = failure?.message ?? 'Неизвестная ошибка исполнения';
-      timedOut = /interrupted|out of memory/i.test(message);
-      if (timedOut) statePromise = Promise.resolve({ ...(await statePromise!), poisoned: true });
-      return {
-        output: chunks.join('\n'),
-        calls,
-        error: {
-          message: timedOut
-            ? `Скрипт прерван: превышен дедлайн ${limits.timeoutMs} мс или лимит памяти.`
-            : message,
-          stack: failure?.stack,
-        },
-        timedOut,
-        truncatedOutput,
-        durationMs: Date.now() - started,
-      };
-    }
-
-    const topHandle = result.value;
-    let state = context.getPromiseState(topHandle);
-    while (state.type === 'pending') {
-      if (Date.now() > deadline) {
-        timedOut = true;
-        break;
-      }
-      const jobs = runtime.executePendingJobs();
-      /* istanbul ignore if -- ошибка задач ловится только на OOM/прерывании */
-      if (jobs.error) {
-        const dumped = context.dump(jobs.error) as { message?: string; stack?: string };
-        jobs.error.dispose();
-        topHandle.dispose();
-        return {
-          output: chunks.join('\n'),
-          calls,
-          error: {
-            message: dumped?.message ?? 'Ошибка в очереди задач песочницы',
-            stack: dumped?.stack,
-          },
-          timedOut: /interrupted/i.test(dumped?.message ?? ''),
-          truncatedOutput,
-          durationMs: Date.now() - started,
-        };
-      }
-      await tick();
-      state = context.getPromiseState(topHandle);
-    }
-
-    let failure: SandboxFailure | undefined;
-    if (state.type === 'rejected') {
-      const dumped = context.dump(state.error) as {
-        message?: string;
-        stack?: string;
-        name?: string;
-      };
-      state.error.dispose();
-      const message = dumped?.message ?? 'Скрипт завершился отказом промиса';
-      timedOut = timedOut || /interrupted/i.test(message);
-      failure = { message, stack: dumped?.stack, code: dumped?.name };
-    } else if (state.type === 'fulfilled' && !state.notAPromise) {
-      state.value.dispose();
-    }
-    topHandle.dispose();
-
-    if (timedOut && !failure) {
-      failure = { message: `Скрипт не завершился за ${limits.timeoutMs} мс` };
-    }
-    dropNewGlobals(context, baseline);
-    if (failure) {
-      statePromise = Promise.resolve({ ...(await statePromise!), poisoned: true });
-    }
-
+  if (queuedRuns >= MAX_QUEUED_RUNS) {
     return {
-      output: chunks.join('\n'),
-      calls,
-      ...(failure ? { error: failure } : {}),
-      timedOut,
-      truncatedOutput,
-      durationMs: Date.now() - started,
+      output: '',
+      calls: [],
+      error: {
+        message: `Слишком много одновременных run_code (лимит очереди ${MAX_QUEUED_RUNS}). Повторите позже или разбейте работу на меньшее число вызовов.`,
+      },
+      timedOut: false,
+      truncatedOutput: false,
+      durationMs: 0,
     };
-  } finally {
-    // Снимаем ссылки из globalThis и освобождаем хендлы — иначе следующий
-    // запуск получит мусор, а контекст будет расти.
-    for (const key of ['console', '__call', '__help', 'instantcms']) {
-      try {
-        context.setProp(context.global, key, context.undefined);
-      } catch {
-        // Контекст мог умереть — чистим, что можем.
-      }
-    }
-    for (const deferred of deferreds) {
-      try {
-        deferred.dispose();
-      } catch {
-        // см. выше
-      }
-    }
-    for (const handle of handles) {
-      try {
-        if (handle.alive) handle.dispose();
-      } catch {
-        // см. выше
-      }
-    }
-    try {
-      runtime.removeInterruptHandler();
-    } catch {
-      // см. выше
-    }
   }
+  queuedRuns += 1;
+  const task = queue.then(async () => {
+    const startedAt = Date.now();
+    try {
+      const handle = ensureWorker();
+      return await runOnce(handle, code, api, limits, startedAt);
+    } finally {
+      queuedRuns -= 1;
+    }
+  });
+  // Очередь не должна «залипать» на отказе предыдущего скрипта.
+  queue = task.catch(() => undefined);
+  return task;
 }
 
-/** Прогрев WASM: полезно вызвать при старте сервера в режиме `code`. */
+/** Прогрев: поднять воркер и загрузить WASM до первого `run_code`. */
 export async function warmupSandbox(): Promise<void> {
-  await getState(DEFAULT_LIMITS);
+  const handle = ensureWorker();
+  const { child } = handle;
+  if (child.exitCode !== null) return;
+  await new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, 5000);
+    const done = (): void => {
+      clearTimeout(timer);
+      child.off('message', done);
+      child.off('exit', done);
+      resolve();
+    };
+    child.on('message', done);
+    child.on('exit', done);
+    child.send({ type: 'ping' });
+  });
 }

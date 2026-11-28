@@ -51,6 +51,17 @@ interface SessionEntry {
  * отклоняются как в официальном stateless-примере SDK.
  */
 export async function startHttpServer(options: HttpServerOptions = {}): Promise<HttpServerHandle> {
+  const exposedHost =
+    options.host !== undefined && options.host !== '127.0.0.1' && options.host !== 'localhost';
+  if (exposedHost && !options.token) {
+    // Режим `code` делает один HTTP-запрос эквивалентным пачке вызовов
+    // инструментов, поэтому открытый наружу сервер без токена — это не
+    // «локальная разработка», а публичный API без аутентификации.
+    logger.warn(
+      `MCP HTTP слушает ${options.host} без MCP_HTTP_TOKEN: любой, кто дотянется до порта, вызовет инструменты и run_code. Задайте MCP_HTTP_TOKEN или слушайте 127.0.0.1.`
+    );
+  }
+
   const host = options.host ?? '127.0.0.1';
   const token = options.token;
   const sessionMode = options.session === true;

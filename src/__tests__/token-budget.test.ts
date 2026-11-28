@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { createServer } from '../server.js';
+import { shutdownSandbox } from '../utils/sandbox.js';
 
 /**
  * Замер расхода токенов на работу MCP-сервера / Token usage budget.
@@ -201,4 +202,10 @@ describe('бюджет токенов / token budget / 令牌预算', () => {
       expect(payload.page.limit).toBe(25);
     });
   });
+});
+
+// Воркер песочницы живёт в отдельном процессе: закрываем его, иначе jest
+// сообщит о незакрытых хендлах.
+afterAll(async () => {
+  await shutdownSandbox();
 });

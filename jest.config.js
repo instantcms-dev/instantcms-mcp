@@ -19,7 +19,11 @@ module.exports = {
     '!src/generated/**',
     '!src/data/**',
     '!src/tools/parser/**',
-    '!src/index.ts'
+    '!src/index.ts',
+    // Воркер песочницы исполняется в дочернем процессе: покрытие по нему
+    // не собирается, его поведение проверяется сквозными тестами
+    // (sandbox.test.ts, sandbox-security.test.ts, code-mode.test.ts).
+    '!src/utils/sandbox-worker.ts'
   ],
   coverageDirectory: 'coverage',
   // Пороги-«трещотки»: зафиксировано чуть ниже текущих значений, чтобы CI

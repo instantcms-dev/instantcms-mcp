@@ -40,6 +40,20 @@ export type ToolGroup =
 /** Классификация по побочным эффектам. */
 export type ToolSafety = 'read' | 'write';
 
+/**
+ * Откуда инструмент берёт данные.
+ *
+ * - `knowledge` — справочники, генераторы и проверки, всё внутри пакета;
+ * - `host` — база сайта, файловая система или сеть: инструмент дотягивается до
+ *   данных хоста и может вернуть то, что человек в режиме `tools` увидел бы
+ *   в конкретном вызове (таблицы БД, произвольные файлы, ответы GitHub).
+ *
+ * В режим `code` по умолчанию попадают только `knowledge`: там нет пошагового
+ * одобрения вызовов, и отдавать модели произвольный доступ к хосту без явного
+ * решения оператора не стоит. Включается `INSTANTCMS_MCP_CODE_ACCESS=host`.
+ */
+export type ToolAccess = 'knowledge' | 'host';
+
 /** Raw-shape zod, как его принимает `server.tool`. */
 export type ToolSchema = Record<string, z.ZodTypeAny>;
 
@@ -50,6 +64,7 @@ export interface ToolEntry {
   schema: ToolSchema;
   handler: (...args: unknown[]) => unknown;
   safety: ToolSafety;
+  access: ToolAccess;
 }
 
 /**
@@ -66,6 +81,31 @@ export interface ToolEntry {
  * содержимое/архив и ничего не пишут на диск, поэтому остаются read.
  */
 export const WRITE_TOOLS: ReadonlySet<string> = new Set<string>(['maria_execute_query']);
+
+/**
+ * `read`-инструменты, которые читают данные хоста, а не пакета.
+ *
+ * Список явный по той же причине, что и `WRITE_TOOLS`: тест проверяет, что
+ * каждый новый инструмент либо размечен здесь, либо действительно не выходит
+ * за пределы базы знаний.
+ */
+export const HOST_ACCESS_TOOLS: ReadonlySet<string> = new Set<string>([
+  // Чтение файловой системы по произвольному пути и запросы к GitHub.
+  'load_instantcms_project',
+  // Прямые запросы к MariaDB: любая таблица, поиск, описание.
+  'maria_execute_query',
+  'maria_list_tables',
+  'maria_describe_table',
+  'maria_get_database_info',
+  'maria_search_tables',
+  'maria_get_table_data',
+]);
+
+/** Разрешён ли доступ к хосту из песочницы (по умолчанию — нет). */
+export function hostAccessAllowed(): boolean {
+  const raw = (process.env.INSTANTCMS_MCP_CODE_ACCESS ?? '').trim().toLowerCase();
+  return raw === 'host' || raw === 'all';
+}
 
 const GROUP_ORDER: readonly ToolGroup[] = [
   'meta',
@@ -102,6 +142,7 @@ function createRecorder(entries: ToolEntry[], group: ToolGroup): McpServer {
         schema: schema ?? {},
         handler: domain as (...args: unknown[]) => unknown,
         safety: WRITE_TOOLS.has(toolName) ? 'write' : 'read',
+        access: HOST_ACCESS_TOOLS.has(toolName) ? 'host' : 'knowledge',
       });
       return undefined;
     },
@@ -131,7 +172,18 @@ export function buildManifest(): ToolEntry[] {
   return entries;
 }
 
-/** Инструменты, доступные из песочницы в режиме `code`. */
+/** Все инструменты без побочных эффектов (нужны для режима `tools` и отчётов). */
 export function readOnlyTools(entries: readonly ToolEntry[]): ToolEntry[] {
   return entries.filter(entry => entry.safety === 'read');
+}
+
+/**
+ * Что реально попадает в песочницу: read-only и, по умолчанию, без доступа к
+ * хосту. `INSTANTCMS_MCP_CODE_ACCESS=host` снимает второе ограничение.
+ */
+export function codeModeTools(entries: readonly ToolEntry[]): ToolEntry[] {
+  const allowHost = hostAccessAllowed();
+  return entries.filter(
+    entry => entry.safety === 'read' && (allowHost || entry.access === 'knowledge')
+  );
 }

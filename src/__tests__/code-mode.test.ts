@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { createServer } from '../server.js';
+import { shutdownSandbox } from '../utils/sandbox.js';
 
 /**
  * Контракт режима `code`.
@@ -195,4 +196,10 @@ describe('режим code', () => {
       expect(result.output).toBe('true true');
     });
   });
+});
+
+// Воркер песочницы живёт в отдельном процессе: закрываем его, иначе jest
+// сообщит о незакрытых хендлах.
+afterAll(async () => {
+  await shutdownSandbox();
 });

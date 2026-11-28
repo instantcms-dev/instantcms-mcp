@@ -8,7 +8,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
-import { buildManifest, readOnlyTools, TOOL_GROUPS, type ToolEntry } from './manifest.js';
+import { buildManifest, codeModeTools, TOOL_GROUPS, type ToolEntry } from './manifest.js';
 import { createCodeApi, describeCodeMode, runCode } from '../tools/code-tool.js';
 import { buildCapabilities } from '../tools/capabilities-tool.js';
 import { defineTool } from '../utils/define-tool.js';
@@ -30,7 +30,7 @@ const API_HELP_DESCRIPTION =
 export function registerCodeModeTools(server: McpServer, options: CodeModeOptions = {}): void {
   const entries = options.entries ? [...options.entries] : buildManifest();
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...(options.limits ?? {}) };
-  const allowed = readOnlyTools(entries);
+  const allowed = codeModeTools(entries);
   const api = createCodeApi(entries);
 
   defineTool(

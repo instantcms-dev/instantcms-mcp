@@ -10,6 +10,7 @@ import {
   readBody,
   startHttpServer,
 } from '../utils/http-server.js';
+import { shutdownSandbox } from '../utils/sandbox.js';
 
 /**
  * Опциональный `--http`-режим: stateless Streamable HTTP.
@@ -303,4 +304,10 @@ describe('HTTP transport (--http)', () => {
       await handle.close();
     }
   });
+});
+
+// Воркер песочницы живёт в отдельном процессе: закрываем его, иначе jest
+// сообщит о незакрытых хендлах.
+afterAll(async () => {
+  await shutdownSandbox();
 });

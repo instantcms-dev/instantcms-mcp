@@ -6,9 +6,15 @@
  * хендлера, круговые ссылки в данных, отказ и повторное использование после
  * таймаута.
  */
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import {
   DEFAULT_LIMITS,
+  resolveWorkerCommand,
   runSandboxScript,
+  shutdownSandbox,
   warmupSandbox,
   type SandboxApi,
   type SandboxLimits,
@@ -82,8 +88,10 @@ describe('sandbox', () => {
       })
     );
     expect(outcome.error?.message).toContain('внутренний сбой');
+    // В журнале — код отказа (он же уходит модели в тексте ошибки инструмента),
+    // а человекочитаемое сообщение модель видит через error.message.
     expect(outcome.calls).toEqual([
-      expect.objectContaining({ tool: 'broken', ok: false, error: 'внутренний сбой' }),
+      expect.objectContaining({ tool: 'broken', ok: false, error: 'TOOL_EXECUTION_ERROR' }),
     ]);
   });
 
@@ -213,4 +221,94 @@ describe('sandbox', () => {
     const after = await runSandboxScript(`console.log('ok');`, api());
     expect(after.output).toBe('ok');
   });
+
+  test('падающий help не ломает песочницу (ошибка приходит объектом)', async () => {
+    const outcome = await runSandboxScript(
+      `const info = await instantcms.help('x'); console.log('error' in info ? 'error-object' : 'ok');`,
+      api(
+        { read_only: () => ({}) },
+        {
+          help: () => {
+            throw new Error('справка недоступна');
+          },
+        }
+      )
+    );
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.output).toBe('error-object');
+  });
+
+  test('resolveWorkerCommand: собранный .js идёт в node, исходник — через tsx', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'icms-worker-cmd-'));
+    try {
+      // Собранный пакет: рядом с супервизором лежит sandbox-worker.js.
+      writeFileSync(path.join(dir, 'sandbox-worker.js'), '// stub');
+      const built = resolveWorkerCommand(dir);
+      expect(built.command).toBe(process.execPath);
+      expect(built.args).toContain(path.join(dir, 'sandbox-worker.js'));
+
+      // Исходник без сборки и без tsx: последний шанс — strip-types.
+      rmSync(path.join(dir, 'sandbox-worker.js'));
+      writeFileSync(path.join(dir, 'sandbox-worker.ts'), '// stub');
+      const fallback = resolveWorkerCommand(dir);
+      expect(fallback.command).toBe(process.execPath);
+      expect(fallback.args).toContain('--experimental-strip-types');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test('падение api.invoke на стороне супервизора не вешает скрипт', async () => {
+    const outcome = await runSandboxScript(
+      `try { await instantcms.echo({}); } catch (error) { console.log('caught:', error.message.slice(0, 10)); }`,
+      {
+        names: ['echo'],
+        async invoke() {
+          throw new Error('супервизор упал');
+        },
+        help: () => ({}),
+      }
+    );
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.output).toContain('caught:');
+    expect(outcome.calls[0]).toMatchObject({ tool: 'echo', ok: false });
+  });
+  test('частичный вывод не теряется при аварии воркера', async () => {
+    const outcome = await runSandboxScript(
+      `console.log('до аварии'); JSON.parse('['.repeat(200000) + ']'.repeat(200000));`,
+      api(),
+      { ...DEFAULT_LIMITS, timeoutMs: 5000 }
+    );
+    expect(outcome.error?.message).toMatch(/аварийно|перезапущена/i);
+    expect(outcome.output).toContain('до аварии');
+  });
+
+  test('shutdownSandbox идемпотентен и переживает уже умерший воркер', async () => {
+    await runSandboxScript(`console.log('жив');`, api());
+    await shutdownSandbox();
+    await shutdownSandbox();
+    const after = await runSandboxScript(`console.log('поднят');`, api());
+    expect(after.output).toBe('поднят');
+  });
+
+  test('не-Error отказ api.invoke превращается в текст ошибки', async () => {
+    const outcome = await runSandboxScript(
+      `try { await instantcms.echo({}); } catch (error) { console.log('caught'); }`,
+      {
+        names: ['echo'],
+        async invoke(): Promise<never> {
+          throw 'строка вместо ошибки';
+        },
+        help: () => ({}),
+      }
+    );
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.output).toBe('caught');
+    expect(outcome.calls[0]).toMatchObject({ tool: 'echo', ok: false });
+  });
+});
+
+// Воркер песочницы живёт в отдельном процессе: закрываем его, иначе jest
+// сообщит о незакрытых хендлах.
+afterAll(async () => {
+  await shutdownSandbox();
 });

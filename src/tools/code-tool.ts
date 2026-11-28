@@ -12,7 +12,8 @@
 import { z } from 'zod';
 
 import {
-  readOnlyTools,
+  codeModeTools,
+  hostAccessAllowed,
   TOOL_GROUPS,
   type ToolEntry,
   type ToolGroup,
@@ -57,12 +58,12 @@ function formatIssues(issues: readonly z.core.$ZodIssue[]): string {
 }
 
 export interface CodeApi extends SandboxApi {
-  /** Инструменты, доступные из скрипта (read-only). */
+  /** Инструменты, доступные из скрипта (read-only и, по умолчанию, без хоста). */
   allowed: readonly ToolEntry[];
 }
 
 export function createCodeApi(entries: readonly ToolEntry[]): CodeApi {
-  const allowed = readOnlyTools(entries);
+  const allowed = codeModeTools(entries);
   const byName = new Map(allowed.map(entry => [entry.name, entry]));
   const names = allowed.map(entry => entry.name);
 
@@ -79,6 +80,16 @@ export function createCodeApi(entries: readonly ToolEntry[]): CodeApi {
       groups,
       // Существуют, но недоступны из песочницы: человек их не одобряет пошагово.
       write_only: entries.filter(entry => entry.safety === 'write').map(entry => entry.name),
+      access: hostAccessAllowed() ? 'knowledge+host' : 'knowledge',
+      ...(hostAccessAllowed()
+        ? {}
+        : {
+            host_tools_disabled: entries
+              .filter(entry => entry.safety === 'read' && entry.access === 'host')
+              .map(entry => entry.name),
+            host_hint:
+              'Инструменты доступа к хосту (БД, файловая система, GitHub) выключены в режиме code: INSTANTCMS_MCP_CODE_ACCESS=host включает их.',
+          }),
       next: 'instantcms.help("имя_инструмента") — описание и JSON Schema аргументов',
     };
   };
@@ -142,7 +153,12 @@ export function createCodeApi(entries: readonly ToolEntry[]): CodeApi {
   };
 
   const unavailable = entries.filter(entry => entry.safety === 'write').map(entry => entry.name);
-  return { names, invoke, help, allowed, unavailable };
+  const hostRestricted = hostAccessAllowed()
+    ? []
+    : entries
+        .filter(entry => entry.safety === 'read' && entry.access === 'host')
+        .map(entry => entry.name);
+  return { names, invoke, help, allowed, unavailable, hostRestricted };
 }
 
 export interface RunCodeOptions {
@@ -189,7 +205,7 @@ export async function runCode(
 
 /** Текст для описания `run_code`: группы, количество, лимиты, пример. */
 export function describeCodeMode(entries: readonly ToolEntry[]): string {
-  const allowed = readOnlyTools(entries);
+  const allowed = codeModeTools(entries);
   const groups = TOOL_GROUPS.map(group => {
     const count = allowed.filter(entry => entry.group === group).length;
     return count > 0 ? `${group} ${count}` : null;
