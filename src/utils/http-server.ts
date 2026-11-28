@@ -2,7 +2,7 @@ import { createServer as createNodeServer, IncomingMessage, ServerResponse } fro
 import { randomUUID } from 'node:crypto';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { createServer } from '../server.js';
+import { createServer, type ServerMode } from '../server.js';
 import { logger } from './logger.js';
 
 export interface HttpServerOptions {
@@ -23,6 +23,12 @@ export interface HttpServerOptions {
    * Окно фиксированное; превышение отвечает 429 с Retry-After.
    */
   rateLimitPerMinute?: number;
+  /**
+   * Режим сервера. По умолчанию берётся из `INSTANTCMS_MCP_MODE` (см.
+   * `createServer`), поэтому флаг нужен только явному вызывающему — тестам и
+   * встраиванию в чужой процесс.
+   */
+  mode?: ServerMode;
 }
 
 export interface HttpServerHandle {
@@ -82,7 +88,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
 
       if (sessionMode) {
         // Отклонённые запросы handleSessionRequest отвечают сама.
-        await handleSessionRequest(req, res, sessions);
+        await handleSessionRequest(req, res, sessions, options.mode);
         return;
       }
 
@@ -93,7 +99,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       }
 
       const body = JSON.parse(await readBody(req));
-      const server = createServer();
+      const server = createServer({ mode: options.mode });
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
       });
@@ -152,7 +158,8 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
 async function handleSessionRequest(
   req: IncomingMessage,
   res: ServerResponse,
-  sessions: Map<string, SessionEntry>
+  sessions: Map<string, SessionEntry>,
+  mode?: ServerMode
 ): Promise<void> {
   const sessionId = req.headers['mcp-session-id'] as string | undefined;
 
@@ -166,7 +173,7 @@ async function handleSessionRequest(
     }
 
     if (!sessionId && isInitializeRequest(body)) {
-      const server = createServer();
+      const server = createServer({ mode });
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: id => {

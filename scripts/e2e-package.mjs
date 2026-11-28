@@ -91,6 +91,42 @@ async function exchange(child, request, id, timeoutMs = 15_000) {
   });
 }
 
+/**
+ * Поднимает установленный бинарь и проходит initialize.
+ * Возвращает процесс, готовый принимать tools/*.
+ */
+async function spawnServer(bin, env, label) {
+  log('spawn', label);
+  const child = spawn(process.execPath, [bin], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, ...env },
+  });
+  child.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
+
+  const initResponse = await exchange(child, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'e2e-package', version: '0.0.0' },
+    },
+  }, 1);
+
+  if (initResponse.error) fail('initialize', JSON.stringify(initResponse.error));
+  const serverInfo = initResponse.result?.serverInfo ?? {};
+  if (serverInfo.name !== 'instantcms-mcp') {
+    fail('initialize', `serverInfo.name = ${serverInfo.name}`);
+  }
+  log('initialize', `ok: ${serverInfo.name}@${serverInfo.version}, protocol ${initResponse.result.protocolVersion}`);
+
+  child.stdin.write(
+    JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n'
+  );
+  return child;
+}
+
 async function main() {
   log('build', 'npm run build');
   run(NPM, ['run', 'build'], root);
@@ -121,31 +157,7 @@ async function main() {
     const bin = path.join(projectDir, 'node_modules', '.bin', 'instantcms-mcp');
     if (!fs.existsSync(bin)) fail('install', `бинарь не установлен: ${bin}`);
 
-    log('spawn', bin);
-    const child = spawn(process.execPath, [bin], { stdio: ['pipe', 'pipe', 'pipe'] });
-    child.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
-
-    const initResponse = await exchange(child, {
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'initialize',
-      params: {
-        protocolVersion: '2025-06-18',
-        capabilities: {},
-        clientInfo: { name: 'e2e-package', version: '0.0.0' },
-      },
-    }, 1);
-
-    if (initResponse.error) fail('initialize', JSON.stringify(initResponse.error));
-    const serverInfo = initResponse.result?.serverInfo ?? {};
-    if (serverInfo.name !== 'instantcms-mcp') {
-      fail('initialize', `serverInfo.name = ${serverInfo.name}`);
-    }
-    log('initialize', `ok: ${serverInfo.name}@${serverInfo.version}, protocol ${initResponse.result.protocolVersion}`);
-
-    child.stdin.write(
-      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n'
-    );
+    const child = await spawnServer(bin, {}, 'tools mode');
 
     const toolsResponse = await exchange(child, {
       jsonrpc: '2.0',
@@ -175,6 +187,62 @@ async function main() {
     log('tools/call', 'ok: get_project_health');
 
     child.kill();
+
+    // Режим code: главный риск упаковки — WASM песочницы грузится динамическим
+    // import() уже из установленного пакета. Проверяем это на реальном tarball.
+    const codeChild = await spawnServer(bin, { INSTANTCMS_MCP_MODE: 'code' }, 'code mode');
+
+    const codeTools = await exchange(codeChild, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+    }, 2);
+
+    if (codeTools.error) fail('code tools/list', JSON.stringify(codeTools.error));
+    const codeNames = (codeTools.result?.tools ?? []).map(t => t.name).sort();
+    const expectedCode = ['api_help', 'get_server_capabilities', 'run_code'];
+    if (JSON.stringify(codeNames) !== JSON.stringify(expectedCode)) {
+      fail('code tools/list', `ожидались ${expectedCode.join(', ')}, получено ${codeNames.join(', ')}`);
+    }
+    log('code tools/list', `ok: ${codeNames.join(', ')}`);
+
+    const runResponse = await exchange(codeChild, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'run_code',
+        arguments: {
+          code: "const hooks = await instantcms.list_hooks({ limit: 2 }); console.log('hooks', hooks.total, Object.keys(hooks.hooks[0]).join(','));",
+        },
+      },
+    }, 3);
+
+    if (runResponse.error || runResponse.result?.isError) {
+      fail('code run_code', JSON.stringify(runResponse.error ?? runResponse.result));
+    }
+    const runPayload = JSON.parse(runResponse.result.content?.[0]?.text ?? '{}');
+    if (!/^hooks \d+ name,type,category$/.test(runPayload.output ?? '')) {
+      fail('code run_code', `неожиданный вывод: ${JSON.stringify(runPayload.output)}`);
+    }
+    if (!Array.isArray(runPayload.calls) || runPayload.calls.length !== 1) {
+      fail('code run_code', 'журнал вызовов не заполнен');
+    }
+    log('code run_code', `ok: ${runPayload.output}`);
+
+    const denyResponse = await exchange(codeChild, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'run_code', arguments: { code: 'await instantcms.maria_execute_query({ sql: "SELECT 1" });' } },
+    }, 4);
+    const denyPayload = JSON.parse(denyResponse.result.content?.[0]?.text ?? '{}');
+    if (!String(denyPayload.error?.message ?? '').includes('режиме tools')) {
+      fail('code deny', `write-инструмент не отбит: ${JSON.stringify(denyPayload.error)}`);
+    }
+    log('code deny', 'ok: write-инструмент недоступен');
+
+    codeChild.kill();
     console.log('[e2e-package] OK: пакет устанавливается, стартует и отвечает по контракту MCP');
   } catch (err) {
     fail('e2e', err instanceof Error ? err.message : String(err));

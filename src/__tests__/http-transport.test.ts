@@ -40,6 +40,35 @@ describe('HTTP transport (--http)', () => {
     }
   });
 
+  test('режим code по HTTP: три инструмента и рабочий run_code', async () => {
+    const handle = await startHttpServer({ port: 0, mode: 'code' });
+    try {
+      const transport = new StreamableHTTPClientTransport(
+        new URL(`http://${handle.host}:${handle.port}/mcp`)
+      );
+      const client = new Client({ name: 'http-code-mode', version: '0' });
+      await client.connect(transport);
+      try {
+        const listed = await client.listTools();
+        expect(listed.tools.map(tool => tool.name).sort()).toEqual([
+          'api_help',
+          'get_server_capabilities',
+          'run_code',
+        ]);
+        const result = (await client.callTool({
+          name: 'run_code',
+          arguments: { code: 'console.log(2 + 2);' },
+        })) as { content: Array<{ type: string; text?: string }> };
+        const payload = JSON.parse(result.content[0]?.text ?? '{}') as { output: string };
+        expect(payload.output).toBe('4');
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
   test('MCP_HTTP_TOKEN: запросы без токена отклоняются с 401', async () => {
     const handle = await startHttpServer({ port: 0, token: 'test-secret' });
     try {

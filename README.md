@@ -135,6 +135,7 @@ console.log('хуков content:', hooks.total, '| про review:', review.lengt
 - Лимиты по умолчанию: 10 с, 200 вызовов API, 8 КБ вывода, 1 МБ на ответ, 64 МБ памяти. / Default limits: 10 s, 200 API calls, 8 KB output, 1 MB per response, 64 MB memory. / 默认限制：10 秒、200 次调用、8 KB 输出、单次响应 1 MB、64 MB 内存。
 - Изменяющие инструменты (`maria_execute_query` с `allow_write` и любой другой `safety: write`) в песочницу **не** попадают: они работают в режиме `tools`, где каждый вызов одобряется отдельно. / Mutating tools stay in `tools` mode, where each call can be approved separately. / 写操作工具只在 `tools` 模式下可用。
 - Справка: `instantcms.help()` — имена по группам, `instantcms.help('scaffold_crud')` — описание и JSON Schema аргументов. / `instantcms.help()` lists names by group, `instantcms.help(name)` adds the argument JSON Schema. / `instantcms.help()` 按分组列出名称，`instantcms.help(名)` 返回参数 JSON Schema。
+- Работает и по HTTP: `INSTANTCMS_MCP_MODE=code node dist/index.js --http` (или `startHttpServer({ mode: 'code' })` при встраивании). / Works over HTTP too: `--http` with the same env var. / HTTP 同样支持：带上该环境变量即可。
 - Проверить выигрыш на своём сценарии: `npm run bench:code` (нужен `npm run build`). / Measure it yourself: `npm run bench:code` after `npm run build`. / 自行测量：`npm run build` 后执行 `npm run bench:code`。
 - Режим `code` несовместим с `INSTANTCMS_MCP_DISABLE` (он влияет только на `tools`); решения о доступности принимаются по `safety` и группе в манифесте. / `code` mode ignores `INSTANTCMS_MCP_DISABLE` (it only affects `tools`). / `code` 模式忽略 `INSTANTCMS_MCP_DISABLE`。
 
