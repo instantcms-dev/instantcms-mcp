@@ -1,5 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
+import { CaptureRegistrar } from './modern/registrar.js';
+
 import { getServerVersion } from './version.js';
 import { logger } from './utils/logger.js';
 
@@ -107,12 +109,30 @@ function parseDisableGroupsEnv(): string[] {
 }
 
 export function createServer(options: CreateServerOptions = {}): McpServer {
-  const mode = options.mode ?? parseServerMode(process.env.INSTANTCMS_MCP_MODE);
   const server = new McpServer({
     name: 'instantcms-mcp',
     version: getServerVersion(),
     description: 'MCP сервер для разработки дополнений и шаблонов InstantCMS 2',
   });
+  registerAll(server, options);
+  return server;
+}
+
+/**
+ * Тот же набор регистраций, но в простой регистратор, а не в SDK-сервер.
+ *
+ * Нужен modern-режиму (протокол 2026-07-28): там свой JSON-RPC-цикл, а
+ * инструменты и ресурсы объявляются теми же функциями registry-слоя.
+ */
+export function createRegistrar(options: CreateServerOptions = {}): CaptureRegistrar {
+  const registrar = new CaptureRegistrar();
+  registerAll(registrar as unknown as McpServer, options);
+  return registrar;
+}
+
+/** Общая часть: регистрирует инструменты и ресурсы в любой совместимый приёмник. */
+function registerAll(server: McpServer, options: CreateServerOptions = {}): void {
+  const mode = options.mode ?? parseServerMode(process.env.INSTANTCMS_MCP_MODE);
 
   if (mode === 'code') {
     registerCodeModeTools(server, { limits: options.limits });
@@ -123,7 +143,7 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
       modeLogged = true;
       logger.info('instantcms-mcp: режим code (run_code + api_help)');
     }
-    return server;
+    return;
   }
 
   const groups = collectToolGroups();
@@ -140,6 +160,4 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
   registerResources(server);
   registerProjectTools(server);
   registerTemplateDevelopmentTools(server);
-
-  return server;
 }

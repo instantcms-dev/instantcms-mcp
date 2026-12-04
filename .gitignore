@@ -42,6 +42,9 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
+# Сгенерированные обложки статей (воспроизводятся scripts/make-habr-cover.py)
+/HABR-cover.png
+
 # npm
 .npm
 

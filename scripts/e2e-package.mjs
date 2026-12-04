@@ -144,7 +144,17 @@ async function main() {
 
   // Проверка содержимого: files-конфиг package.json действительно кладёт в
   // пакет всё, что нужно бинарю и пользователям.
-  for (const required of ['dist/index.js', 'dist/server.js', 'README.md', 'LICENSE']) {
+  for (const required of [
+    'dist/index.js',
+    'dist/server.js',
+    'README.md',
+    'LICENSE',
+    // Скиллы — часть контракта modern-режима: без них skills/list и
+    // resources/read вернут пустой каталог у пользователя, хотя тесты на
+    // исходниках зелёные.
+    'skills/instantcms-addon/SKILL.md',
+    'skills/instantcms-site-build/SKILL.md',
+  ]) {
     if (!files.includes(required)) fail('pack', `в tarball нет ${required}`);
   }
   log('pack', `${files.length} файлов, ${packInfo[0].size} байт`);
@@ -274,6 +284,72 @@ async function main() {
     log('code deny', 'ok: write-инструмент недоступен');
 
     codeChild.kill();
+
+    // Режим modern (ревизия 2026-07-28): вместо initialize — server/discover,
+    // рядом с инструментами живут skills и resources. Проверяем на tarball,
+    // потому что каталог skills/ ищется относительно корня установленного
+    // пакета, а не каталога запуска.
+    log('spawn', 'modern mode');
+    const modernChild = spawn(process.execPath, [bin, '--modern'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: process.env,
+    });
+    modernChild.stderr.on('data', d => process.stderr.write(`[modern] ${d}`));
+
+    const discover = await exchange(
+      modernChild,
+      { jsonrpc: '2.0', id: 1, method: 'server/discover' },
+      1
+    );
+    if (discover.error) fail('modern server/discover', JSON.stringify(discover.error));
+    const supported = discover.result?.supportedVersions ?? [];
+    if (!supported.includes('2026-07-28')) {
+      fail('modern server/discover', `supportedVersions=${JSON.stringify(supported)}`);
+    }
+    log('modern server/discover', `ok: ${supported.join(', ')}`);
+
+    const skillsResponse = await exchange(
+      modernChild,
+      { jsonrpc: '2.0', id: 2, method: 'skills/list' },
+      2
+    );
+    if (skillsResponse.error) fail('modern skills/list', JSON.stringify(skillsResponse.error));
+    const skills = skillsResponse.result?.skills ?? [];
+    if (skills.length < 10) fail('modern skills/list', `скиллов ${skills.length} < 10`);
+    if (!skills.some(skill => skill.frontmatter?.name === 'instantcms-site-build')) {
+      fail('modern skills/list', 'нет instantcms-site-build');
+    }
+    log('modern skills/list', `ok: ${skills.length} скиллов`);
+
+    const templatesResponse = await exchange(
+      modernChild,
+      { jsonrpc: '2.0', id: 3, method: 'resources/templates/list' },
+      3
+    );
+    const templates = templatesResponse.result?.resourceTemplates ?? [];
+    if (templates.length !== 2) {
+      fail('modern resources/templates/list', `шаблонов ${templates.length}, ожидалось 2`);
+    }
+    log('modern resources/templates/list', `ok: ${templates.length} шаблона`);
+
+    const skillRead = await exchange(
+      modernChild,
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'resources/read',
+        params: { uri: 'skill://instantcms-site-build/SKILL.md' },
+      },
+      4
+    );
+    if (skillRead.error) fail('modern resources/read', JSON.stringify(skillRead.error));
+    const skillText = skillRead.result?.contents?.[0]?.text ?? '';
+    if (!skillText.includes('name: instantcms-site-build')) {
+      fail('modern resources/read', 'SKILL.md не прочитан из tarball');
+    }
+    log('modern resources/read', `ok: ${skillText.length} символов`);
+
+    modernChild.kill();
     console.log('[e2e-package] OK: пакет устанавливается, стартует и отвечает по контракту MCP');
   } catch (err) {
     fail('e2e', err instanceof Error ? err.message : String(err));

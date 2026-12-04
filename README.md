@@ -103,6 +103,21 @@ MCP_HTTP_RATE_LIMIT=120 node dist/index.js --http # лимит 120 запрос�
 
 Режим stateless (без сессий, только POST), по умолчанию привязка к 127.0.0.1 — сервер не доступен извне без явного `MCP_HTTP_HOST`. / HTTP mode is stateless (POST only) and binds to 127.0.0.1 by default. / HTTP 模式为无状态（仅 POST），默认绑定 127.0.0.1。
 
+### Ревизия протокола 2026-07-28 и скиллы сервера (опционально)
+
+Флаг `--modern` поднимает сервер по ревизии `2026-07-28`: без `initialize`, без сессий, каждый запрос несёт свои возможности. В этом режиме сервер объявляет расширение **Skills over MCP** и отдаёт каталог `skills/` как скиллы — клиент, который умеет расширение, получает инструкции вместе с сервером, а не из отдельно установленного набора. / The `--modern` flag starts the server on protocol revision `2026-07-28`: no `initialize`, no sessions, every request carries its own capabilities. In this mode the server declares the **Skills over MCP** extension and exposes the `skills/` catalog as skills, so a client that supports the extension receives the instructions together with the server. / `--modern` 标志按协议修订 `2026-07-28` 启动服务器：无 `initialize`、无会话，每个请求自带能力声明。该模式下服务器声明 **Skills over MCP** 扩展，把 `skills/` 目录作为技能下发，支持该扩展的客户端随服务器一起拿到指令。
+
+```bash
+node dist/index.js --modern            # stateless JSON-RPC 2026-07-28 + skills/list
+```
+
+- `server/discover` объявляет `tools`, `resources` и `io.modelcontextprotocol/skills`; список инструментов, схемы и хендлеры — те же, что в обычном режиме (общая регистрация, см. `createRegistrar` в `src/server.ts`). / `server/discover` declares `tools`, `resources` and `io.modelcontextprotocol/skills`; the tool list, schemas and handlers are identical to the regular mode (shared registration, see `createRegistrar` in `src/server.ts`). / `server/discover` 声明 `tools`、`resources` 与 `io.modelcontextprotocol/skills`；工具列表、schema 与处理函数与普通模式相同（共享注册，见 `src/server.ts` 中的 `createRegistrar`）。
+- `skills/list` и `skills/get` возвращают записи из `skills/`; файлы скилла читаются через `resources/read` по URI `skill://<имя>/<файл>`. / `skills/list` and `skills/get` return entries from `skills/`; skill files are read with `resources/read` via `skill://<name>/<file>` URIs. / `skills/list` 与 `skills/get` 返回 `skills/` 中的条目；技能文件通过 `skill://<名称>/<文件>` URI 用 `resources/read` 读取。
+- Каталог скиллов входит в npm-пакет (`files` в `package.json`), поэтому у пользователя он появляется вместе с бинарём и не требует отдельной установки. / The skills catalog ships inside the npm package (`files` in `package.json`), so users get it with the binary and nothing extra to install. / 技能目录随 npm 包一起发布（`package.json` 的 `files`），用户安装二进制即可获得，无需另外安装。
+- `resources/read` дополнительно обслуживает обычные ресурсы `instantcms://…` (хуки, компоненты, схемы); `resources/templates/list` отдаёт оба шаблона постраничного доступа. / `resources/read` also serves the regular `instantcms://…` resources (hooks, components, schemas); `resources/templates/list` returns both paging templates. / `resources/read` 同时提供常规 `instantcms://…` 资源（钩子、组件、schema）；`resources/templates/list` 返回两个分页模板。
+- `--modern` и `--http` несовместимы: второй флаг — явная ошибка запуска, а не молчаливый выбор транспорта. / `--modern` and `--http` are mutually exclusive: passing both fails fast instead of silently picking a transport. / `--modern` 与 `--http` 互斥：同时传入会直接报错，而不是静默选择传输方式。
+- Старые клиенты ничего не замечают: без флага сервер работает по-прежнему через `initialize`/`Mcp-Session-Id`. / Old clients are unaffected: without the flag the server keeps the legacy handshake. / 旧客户端不受影响：不带该标志时仍使用旧的握手流程。
+
 ### Профиль инструментов (опционально)
 
 Определения инструментов (`tools/list`) уходят в контекст модели на каждый запрос, поэтому выключение неиспользуемых групп прямо снижает расход токенов:

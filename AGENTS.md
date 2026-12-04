@@ -30,3 +30,21 @@ This repository implements an MCP server for InstantCMS 2. Before changing gener
 - Backend content templates belong below the active frontend theme's controller directory; `admincoreui` provides the backend layout shell.
 
 Project skills are under `skills/`. Load only the skill relevant to the requested workflow.
+
+<!-- am-project:start -->
+## Память проекта (agentmemory)
+
+Канонический slug этого проекта: `instantcms-mcp` (корень `/Users/maxisoft/MCP/instantcms-mcp`).
+
+- Начать работу: `am-project start` — проверит демон, обновит слот `ctx_instantcms_mcp` и память проекта.
+- Прочитать память: `am-project recall` — memories/lessons/слот/сессии/git одной командой.
+- Проверить здоровье хранилища: `am-project health`.
+
+Правила:
+- Проектные знания писать **только** в agentmemory с `project=instantcms-mcp`
+  (`memory_save` / `am-project start --save-memory`).
+- Файловая память (`~/.zcode/cli/memories/...`) и локальные `MEMORY.md` — не источник правды по этому проекту.
+- Глобальные слоты (`project_context`, `guidance`, `pending_items`) общие для всех проектов:
+  класть туда только указатель, проектные данные — в `ctx_instantcms_mcp`.
+- Не запускать второго агента на этом проекте, не взяв лок (`am-project start` берёт лок).
+<!-- am-project:end -->
